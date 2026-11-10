@@ -1,0 +1,695 @@
+<?php
+/**
+ * Page cache: saves each page as static HTML (plus a gzipped copy) that Apache
+ * serves directly via .htaccess. Purges itself when content or Divi settings change.
+ *
+ * File handling note: the page cache reads and writes its own files directly
+ * rather than through WP_Filesystem. It runs on visitors' page loads, must be
+ * fast and atomic, and WP_Filesystem can require FTP credentials that a
+ * front-end request never has. Every path is built from the cache folder plus
+ * an allow-listed address (see valid_path()).
+ *
+ * @package CoyoteSpeedForDivi
+ */
+
+defined( 'ABSPATH' ) || exit;
+
+class CSFD_Cache {
+
+	const FORM_FILE = 'index-forms.html';
+
+	private static $cacheable     = false;
+	private static $pending_purge = false;
+
+	/**
+	 * Why the pending purge was requested: array( code, detail ).
+	 *
+	 * @var array
+	 */
+	private static $purge_reason = array( 'other', '' );
+
+	public static function init() {
+		add_action( 'template_redirect', array( __CLASS__, 'start' ), -999 );
+		add_action( 'admin_bar_menu', array( __CLASS__, 'admin_bar' ), 100 );
+		add_action( 'csfd_cache_gc', array( __CLASS__, 'garbage_collect' ) );
+		add_action( 'shutdown', array( __CLASS__, 'run_pending_purge' ), 0 );
+
+		// Purge triggers also run while a host cache has paused ours, so an add-on
+		// listening for csfd_purged_all can flush the host's cache after changes.
+		if ( csfd_on( 'page_cache' ) ) {
+			self::register_purge_triggers();
+		}
+	}
+
+	/* ------------------------------------------------------------------
+	 * Serving and storing
+	 * ------------------------------------------------------------------ */
+
+	public static function start() {
+		if ( is_admin() || csfd_is_builder() ) {
+			return;
+		}
+		if ( CSFD_Environment::page_cache_active() && self::request_is_cacheable() ) {
+			self::$cacheable = true;
+		}
+		if ( self::$cacheable || has_filter( 'csfd_html' ) ) {
+			ob_start( array( __CLASS__, 'end_buffer' ) );
+		}
+	}
+
+	public static function request_is_cacheable() {
+		if ( 'GET' !== self::request_method() || ! empty( $_SERVER['QUERY_STRING'] ) ) {
+			return false;
+		}
+		if ( is_admin() || wp_doing_ajax() || wp_doing_cron() || ( defined( 'REST_REQUEST' ) && REST_REQUEST ) || ( defined( 'XMLRPC_REQUEST' ) && XMLRPC_REQUEST ) ) {
+			return false;
+		}
+		if ( is_user_logged_in() || self::has_bypass_cookie() ) {
+			return false;
+		}
+		if ( csfd_is_builder() ) {
+			return false;
+		}
+		if ( is_feed() || is_search() || is_404() || is_preview() || is_trackback() || is_robots() || is_embed() ) {
+			return false;
+		}
+		if ( is_singular() && post_password_required() ) {
+			return false;
+		}
+		if ( null === self::request_host() ) {
+			return false;
+		}
+		$path = self::request_path();
+		if ( null === $path ) {
+			return false;
+		}
+		foreach ( csfd_lines( 'cache_exclude' ) as $rule ) {
+			if ( false !== strpos( $path, $rule ) ) {
+				return false;
+			}
+		}
+		return (bool) apply_filters( 'csfd_cacheable', true );
+	}
+
+	/**
+	 * The cached file to send for this request, or null. Uses only the request
+	 * itself (method, address, cookies), the same checks Apache makes, so it can
+	 * run before the theme loads.
+	 */
+	public static function early_file() {
+		if ( 'GET' !== self::request_method() || ! empty( $_SERVER['QUERY_STRING'] ) || self::has_bypass_cookie() ) {
+			return null;
+		}
+		$dir = self::dir_for_request();
+		if ( ! $dir ) {
+			return null;
+		}
+		$variants = array(
+			'index.html'    => self::lifetime(),
+			self::FORM_FILE => self::form_lifetime(),
+		);
+		foreach ( $variants as $name => $max_age ) {
+			$file = $dir . $name;
+			if ( ! is_readable( $file ) ) {
+				continue;
+			}
+			if ( $max_age > 0 && filemtime( $file ) < time() - $max_age ) {
+				wp_delete_file( $file );
+				wp_delete_file( $file . '.gz' );
+				continue;
+			}
+			return $file;
+		}
+		return null;
+	}
+
+	/**
+	 * Normal cached pages: the "Refresh cached pages every" setting, in seconds (0 = never).
+	 */
+	public static function lifetime() {
+		return max( 0, (int) csfd_get( 'cache_lifetime' ) ) * HOUR_IN_SECONDS;
+	}
+
+	/**
+	 * Pages with forms. A form's security code stays valid for at least half of
+	 * WordPress's nonce life (12 hours by default), so refreshing at a quarter of
+	 * it (6 hours) always leaves a visitor at least 6 hours to send the form.
+	 * The age is checked on every request, so this never depends on WordPress's
+	 * scheduled tasks running.
+	 */
+	public static function form_lifetime() {
+		// Reads WordPress's own nonce_life setting (some security plugins shorten it),
+		// so form pages always refresh well before their security codes expire.
+		$life = (int) floor( (int) apply_filters( 'nonce_life', DAY_IN_SECONDS ) / 4 ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- reading a core WordPress filter on purpose.
+		$normal = self::lifetime();
+		if ( $normal > 0 ) {
+			$life = min( $life, $normal );
+		}
+		return max( 900, $life );
+	}
+
+	public static function serve_early() {
+		$file = self::early_file();
+		if ( ! $file ) {
+			return;
+		}
+		header( 'Content-Type: text/html; charset=UTF-8' );
+		header( 'Cache-Control: no-cache, must-revalidate, max-age=0' );
+		header( 'X-Coyote-Cache: HIT (PHP)' );
+		readfile( $file ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_system_operations_readfile -- see the file handling note at the top.
+		exit;
+	}
+
+	public static function end_buffer( $html ) {
+		if ( strlen( $html ) < 255 || false === stripos( $html, '</html>' ) ) {
+			return $html;
+		}
+		if ( 200 !== (int) http_response_code() || ! self::is_html_response() ) {
+			return $html;
+		}
+
+		$filtered = (string) apply_filters( 'csfd_html', $html );
+		if ( false === stripos( $filtered, '</html>' ) ) {
+			$filtered = $html; // A filter went wrong; never serve a broken page.
+		}
+
+		if ( self::$cacheable && ! ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) ) {
+			$form = self::has_nonce_form( $filtered );
+			// A developer can opt form pages out entirely with this filter.
+			if ( ! $form || apply_filters( 'csfd_cache_form_pages', true ) ) {
+				self::store( $filtered, $form );
+			}
+		}
+		return $filtered;
+	}
+
+	private static function is_html_response() {
+		foreach ( headers_list() as $header ) {
+			if ( 0 === stripos( $header, 'content-type:' ) && false === stripos( $header, 'text/html' ) ) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	/**
+	 * Pages with a form security code (a Divi contact form, Divi Form Builder and
+	 * many others). The code expires after 12-24 hours, so these pages are cached
+	 * separately with a short life. See form_lifetime().
+	 */
+	private static function has_nonce_form( $html ) {
+		$has = (bool) preg_match( '/<input[^>]+name=["\'][^"\']*nonce[^"\']*["\']/i', $html );
+		return (bool) apply_filters( 'csfd_is_form_page', $has, $html );
+	}
+
+	/**
+	 * Normal pages are saved as index.html (plus a gzipped copy), which Apache
+	 * serves directly. Form pages are saved as index-forms.html, which Apache's
+	 * rules ignore, so they are only ever sent by PHP after an age check.
+	 */
+	private static function store( $html, $form = false ) {
+		$dir = self::dir_for_request();
+		if ( ! $dir || ! wp_mkdir_p( $dir ) ) {
+			return;
+		}
+		if ( ! file_exists( CSFD_CACHE_DIR . '/.htaccess' ) ) {
+			self::write_folder_files();
+		}
+
+		// A page that gains or loses a form must not leave the other copy behind.
+		$stale = $form ? array( 'index.html', 'index.html.gz' ) : array( self::FORM_FILE );
+		foreach ( $stale as $name ) {
+			if ( file_exists( $dir . $name ) ) {
+				wp_delete_file( $dir . $name );
+			}
+		}
+
+		$note  = $form ? sprintf( ' (page with a form, refreshed every %s)', human_time_diff( 0, self::form_lifetime() ) ) : '';
+		$html .= "\n<!-- Cached by Coyote Speed for Divi " . gmdate( 'Y-m-d H:i:s' ) . ' UTC' . $note . ' -->';
+
+		if ( $form ) {
+			self::atomic_write( $dir . self::FORM_FILE, $html );
+			return;
+		}
+		self::atomic_write( $dir . 'index.html', $html );
+		if ( function_exists( 'gzencode' ) ) {
+			self::atomic_write( $dir . 'index.html.gz', gzencode( $html, 6 ) );
+		}
+	}
+
+	private static function atomic_write( $file, $data ) {
+		$tmp = $file . '.' . uniqid( '', true ) . '.tmp';
+		// Write to a temporary file, then swap it in, so a visitor never gets a half-written page.
+		// phpcs:disable WordPress.WP.AlternativeFunctions -- see the file handling note at the top.
+		if ( false !== file_put_contents( $tmp, $data, LOCK_EX ) && ! rename( $tmp, $file ) ) {
+			wp_delete_file( $tmp );
+		}
+		// phpcs:enable
+	}
+
+	/**
+	 * The cache folder gets its own small .htaccess so Apache sends the gzipped
+	 * copies with the right headers and never compresses them twice.
+	 */
+	public static function write_folder_files() {
+		if ( ! wp_mkdir_p( CSFD_CACHE_DIR ) ) {
+			return;
+		}
+		$rules = implode(
+			"\n",
+			array(
+				'# Coyote Speed page cache',
+				'<IfModule mod_mime.c>',
+				'<FilesMatch "\.html\.gz$">',
+				'ForceType text/html',
+				'</FilesMatch>',
+				'AddEncoding gzip .gz',
+				'AddCharset UTF-8 .html .gz',
+				'</IfModule>',
+				'<IfModule mod_env.c>',
+				'<FilesMatch "\.gz$">',
+				'SetEnv no-gzip 1',
+				'</FilesMatch>',
+				'</IfModule>',
+				'<IfModule mod_headers.c>',
+				'Header set Vary "Accept-Encoding, Cookie"',
+				'Header set Cache-Control "no-cache, must-revalidate, max-age=0"',
+				'Header set X-Coyote-Cache "HIT"',
+				'</IfModule>',
+				'# Form pages are only sent by PHP, after an age check',
+				'<FilesMatch "^index-forms\.html$">',
+				'<IfModule mod_authz_core.c>',
+				'Require all denied',
+				'</IfModule>',
+				'</FilesMatch>',
+				'',
+			)
+		);
+		// phpcs:disable WordPress.WP.AlternativeFunctions -- see the file handling note at the top.
+		file_put_contents( CSFD_CACHE_DIR . '/.htaccess', $rules );
+		file_put_contents( CSFD_CACHE_DIR . '/index.php', '' );
+		// phpcs:enable
+	}
+
+	/* ------------------------------------------------------------------
+	 * Paths
+	 * ------------------------------------------------------------------ */
+
+	public static function site_host() {
+		return strtolower( (string) wp_parse_url( home_url(), PHP_URL_HOST ) );
+	}
+
+	/**
+	 * Only the site's own hostname is cached, so a forged Host header can't fill the disk.
+	 */
+	private static function request_host() {
+		$requested = strtolower( isset( $_SERVER['HTTP_HOST'] ) ? sanitize_text_field( wp_unslash( $_SERVER['HTTP_HOST'] ) ) : '' );
+		$site      = self::site_host();
+		return ( $site && $requested === $site ) ? $site : null;
+	}
+
+	/**
+	 * Only plain, trailing-slash paths are cached (the WordPress default), which
+	 * keeps the .htaccess rules simple and the folder names safe.
+	 */
+	private static function request_path() {
+		// Not passed through sanitize_text_field(): it strips %-encoded characters, which
+		// could make two different addresses look the same and serve the wrong page.
+		// Instead the path is checked against a strict allow-list in valid_path().
+		$uri  = isset( $_SERVER['REQUEST_URI'] ) ? wp_unslash( $_SERVER['REQUEST_URI'] ) : ''; // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized
+		$path = (string) wp_parse_url( (string) $uri, PHP_URL_PATH );
+		return self::valid_path( $path ) ? $path : null;
+	}
+
+	private static function request_method() {
+		return isset( $_SERVER['REQUEST_METHOD'] ) ? strtoupper( sanitize_key( wp_unslash( $_SERVER['REQUEST_METHOD'] ) ) ) : '';
+	}
+
+	/**
+	 * Logged-in users, password-protected post viewers and recent commenters
+	 * always get the live site, plus any cookies added through csfd_bypass_cookies.
+	 * Only cookie names are read, never their values.
+	 */
+	private static function has_bypass_cookie() {
+		$prefixes = csfd_bypass_cookies();
+		foreach ( array_keys( $_COOKIE ) as $name ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- names only, compared with a fixed list.
+			foreach ( $prefixes as $prefix ) {
+				if ( 0 === strpos( (string) $name, $prefix ) ) {
+					return true;
+				}
+			}
+		}
+		return false;
+	}
+
+	private static function valid_path( $path ) {
+		return '' !== $path
+			&& '/' === substr( $path, -1 )
+			&& preg_match( '#^[A-Za-z0-9/_.\-~]+$#', $path )
+			&& false === strpos( $path, '..' )
+			&& false === strpos( $path, '//' );
+	}
+
+	private static function dir_for_request() {
+		$host = self::request_host();
+		$path = self::request_path();
+		return ( $host && $path ) ? CSFD_CACHE_DIR . '/' . $host . $path : null;
+	}
+
+	/* ------------------------------------------------------------------
+	 * Purging
+	 * ------------------------------------------------------------------ */
+
+	/**
+	 * Empties the page cache and remembers when and why, for the settings page.
+	 *
+	 * @param string $reason Short code, see describe_purge().
+	 * @param string $detail Extra detail, such as an option or post name.
+	 */
+	public static function purge_all( $reason = 'other', $detail = '' ) {
+		update_option(
+			'csfd_last_purge',
+			array(
+				'time'   => time(),
+				'reason' => (string) $reason,
+				'detail' => (string) $detail,
+			),
+			false
+		);
+		$dir = CSFD_CACHE_DIR . '/' . self::site_host();
+		if ( is_dir( $dir ) ) {
+			$trash = CSFD_CACHE_DIR . '/.purge-' . str_replace( '.', '', uniqid( '', true ) );
+			// Renaming is instant, so visitors stop getting old pages straight away; the copy is then deleted.
+			if ( rename( $dir, $trash ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- see the file handling note at the top.
+				$dir = $trash;
+			}
+			csfd_delete_dir( $dir );
+		}
+		do_action( 'csfd_purged_all' );
+	}
+
+	public static function purge_url( $url ) {
+		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
+		if ( $host !== self::site_host() ) {
+			return;
+		}
+		$path = trim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
+		$path = '' === $path ? '/' : '/' . $path . '/';
+		if ( ! self::valid_path( $path ) ) {
+			return;
+		}
+		$dir = CSFD_CACHE_DIR . '/' . $host . $path;
+		foreach ( array( 'index.html', 'index.html.gz', self::FORM_FILE ) as $name ) {
+			if ( file_exists( $dir . $name ) ) {
+				wp_delete_file( $dir . $name );
+			}
+		}
+		do_action( 'csfd_purged_url', $url );
+	}
+
+	/**
+	 * Purges are collected during a request and run once at the end.
+	 */
+	public static function schedule_purge( $reason = 'other', $detail = '' ) {
+		if ( ! self::$pending_purge ) {
+			self::$purge_reason = array( (string) $reason, (string) $detail );
+		}
+		self::$pending_purge = true;
+	}
+
+	public static function run_pending_purge() {
+		if ( ! self::$pending_purge ) {
+			return;
+		}
+		self::$pending_purge = false;
+		self::purge_all( self::$purge_reason[0], self::$purge_reason[1] );
+		self::warm_homepage();
+	}
+
+	/**
+	 * The last purge as a sentence for the settings page, or '' if none recorded.
+	 */
+	public static function describe_last_purge() {
+		$last = get_option( 'csfd_last_purge' );
+		if ( ! is_array( $last ) || empty( $last['time'] ) ) {
+			return '';
+		}
+		$labels = array(
+			'content'     => __( 'a page or post was published, updated or unpublished', 'coyote-speed-for-divi' ),
+			'divi_layout' => __( 'a Divi Theme Builder template or library layout was saved', 'coyote-speed-for-divi' ),
+			'divi_option' => __( 'a Divi setting changed', 'coyote-speed-for-divi' ),
+			'site_option' => __( 'a site setting changed', 'coyote-speed-for-divi' ),
+			'divi_cache'  => __( 'Divi cleared its own CSS cache', 'coyote-speed-for-divi' ),
+			'divi_save'   => __( 'Divi saved global settings', 'coyote-speed-for-divi' ),
+			'menu'        => __( 'a menu was saved', 'coyote-speed-for-divi' ),
+			'customizer'  => __( 'the Customizer was saved', 'coyote-speed-for-divi' ),
+			'theme'       => __( 'the theme was switched', 'coyote-speed-for-divi' ),
+			'update'      => __( 'WordPress, a theme or a plugin was updated', 'coyote-speed-for-divi' ),
+			'plugin'      => __( 'a plugin was activated or deactivated', 'coyote-speed-for-divi' ),
+			'settings'    => __( 'these settings were saved', 'coyote-speed-for-divi' ),
+			'manual'      => __( 'someone clicked Purge', 'coyote-speed-for-divi' ),
+			'fonts'       => __( 'local fonts were re-downloaded', 'coyote-speed-for-divi' ),
+			'environment' => __( 'the server or active plugins changed', 'coyote-speed-for-divi' ),
+			'stock'       => __( 'a product\'s stock changed', 'coyote-speed-for-divi' ),
+		);
+		$what = isset( $labels[ $last['reason'] ] ) ? $labels[ $last['reason'] ] : __( 'another change', 'coyote-speed-for-divi' );
+		if ( ! empty( $last['detail'] ) ) {
+			$what .= ' (' . $last['detail'] . ')';
+		}
+		/* translators: 1: how long ago, e.g. "5 mins", 2: what caused it. */
+		return sprintf( __( '%1$s ago, because %2$s.', 'coyote-speed-for-divi' ), human_time_diff( (int) $last['time'] ), $what );
+	}
+
+	private static function warm_homepage() {
+		wp_remote_get(
+			home_url( '/' ),
+			array(
+				'blocking'   => false,
+				'timeout'    => 1,
+				'user-agent' => 'Coyote Speed for Divi cache warmer',
+			)
+		);
+	}
+
+	private static function register_purge_triggers() {
+		add_action( 'transition_post_status', array( __CLASS__, 'on_post_status' ), 10, 3 );
+		add_action( 'save_post', array( __CLASS__, 'on_save_post' ), 10, 2 );
+		add_action( 'updated_option', array( __CLASS__, 'on_option' ) );
+		add_action( 'added_option', array( __CLASS__, 'on_option' ) );
+		add_action( 'comment_post', array( __CLASS__, 'on_new_comment' ), 10, 2 );
+		add_action( 'edit_comment', array( __CLASS__, 'on_comment' ) );
+		add_action( 'wp_set_comment_status', array( __CLASS__, 'on_comment' ) );
+		add_action( 'admin_init', array( __CLASS__, 'watch_divi_ajax' ) );
+		add_filter( 'rest_request_after_callbacks', array( __CLASS__, 'watch_divi_rest' ), 10, 3 );
+
+		$everything = array(
+			'wp_update_nav_menu'        => 'menu',
+			'customize_save_after'      => 'customizer',
+			'switch_theme'              => 'theme',
+			'upgrader_process_complete' => 'update',
+			'activated_plugin'          => 'plugin',
+			'deactivated_plugin'        => 'plugin',
+		);
+		foreach ( $everything as $hook => $reason ) {
+			add_action(
+				$hook,
+				function () use ( $reason ) {
+					self::schedule_purge( $reason );
+				}
+			);
+		}
+	}
+
+	/**
+	 * Any published post or page changing clears the whole cache. On a typical
+	 * Divi site, blog modules and menus show posts across many pages, so this
+	 * is the only way to never serve a stale listing.
+	 */
+	public static function on_post_status( $new, $old, $post ) {
+		if ( ! $post instanceof WP_Post || wp_is_post_revision( $post ) || wp_is_post_autosave( $post ) ) {
+			return;
+		}
+		if ( 'publish' !== $new && 'publish' !== $old ) {
+			return;
+		}
+		$type = get_post_type_object( $post->post_type );
+		if ( ( $type && $type->public ) || self::is_divi_type( $post->post_type ) ) {
+			self::schedule_purge( 'content', $post->post_title );
+		}
+	}
+
+	/**
+	 * Theme Builder templates, headers, footers and library layouts.
+	 */
+	public static function on_save_post( $post_id, $post ) {
+		if ( $post instanceof WP_Post && ! wp_is_post_revision( $post ) && self::is_divi_type( $post->post_type ) && self::is_editor_request() ) {
+			self::schedule_purge( 'divi_layout', $post->post_title );
+		}
+	}
+
+	private static function is_divi_type( $type ) {
+		return 0 === strpos( (string) $type, 'et_' );
+	}
+
+	/**
+	 * Divi stores presets, design variables, global colours and theme options as
+	 * options starting with "et_". Divi 5 auto-clears well-known cache plugins
+	 * but not this one, so we watch for those changes ourselves.
+	 */
+	public static function on_option( $name ) {
+		$name = (string) $name;
+		if ( ! self::is_editor_request() ) {
+			return;
+		}
+		if ( preg_match( '/^(theme_mods_|widget_|sidebars_widgets$|blogname$|blogdescription$|site_icon$|page_on_front$|page_for_posts$|show_on_front$|permalink_structure$|date_format$|time_format$)/', $name ) ) {
+			self::schedule_purge( 'site_option', $name );
+			return;
+		}
+		// Divi options, ignoring the housekeeping ones it updates on its own.
+		if ( 0 === strpos( $name, 'et_' ) && ! preg_match( '/(cache|status|account|update|version|license|_api|notice|dismiss|lock|_log|time|last_|stat|check|support|onboard|safe_mode|_ab_|nonce|token|tracking)/i', $name ) ) {
+			self::schedule_purge( 'divi_option', $name );
+		}
+	}
+
+	/**
+	 * A visitor's new comment only clears the page once it's approved, so spam
+	 * bots can't use comments to keep wiping the cache.
+	 */
+	public static function on_new_comment( $comment_id, $approved ) {
+		if ( 1 === (int) $approved ) {
+			self::on_comment( $comment_id );
+		}
+	}
+
+	public static function on_comment( $comment_id ) {
+		$comment = get_comment( $comment_id );
+		if ( $comment && $comment->comment_post_ID ) {
+			self::purge_url( (string) get_permalink( $comment->comment_post_ID ) );
+		}
+	}
+
+	/**
+	 * If Divi's own "Clear CSS cache" (or any Divi cache action) runs, clear ours too.
+	 */
+	public static function watch_divi_ajax() {
+		// Only reads which Divi action is running, to clear our cache after it; Divi checks its own nonce.
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended
+		if ( ! wp_doing_ajax() || empty( $_REQUEST['action'] ) ) {
+			return;
+		}
+		$action = sanitize_key( wp_unslash( $_REQUEST['action'] ) );
+		// phpcs:enable
+		$divi   = 0 === strpos( $action, 'et_' ) || false !== strpos( $action, 'divi' );
+		if ( $divi && false !== strpos( $action, 'cache' ) && self::is_editor_request() ) {
+			self::schedule_purge( 'divi_cache', $action );
+		}
+	}
+
+	/**
+	 * Divi 5 saves presets, variables and Theme Builder changes over the REST API.
+	 */
+	public static function watch_divi_rest( $response, $handler, $request ) {
+		if ( $request instanceof WP_REST_Request && 'GET' !== $request->get_method() ) {
+			$route = strtolower( $request->get_route() );
+			$divi  = false !== strpos( $route, 'divi' ) || 0 === strpos( ltrim( $route, '/' ), 'et/' );
+			if ( $divi && preg_match( '/(cache|preset|variable|global|theme-?builder|theme_builder|option|setting|template|layout)/', $route ) && self::is_editor_request() ) {
+				self::schedule_purge( 'divi_save', $route );
+			}
+		}
+		return $response;
+	}
+
+	/**
+	 * A logged-in editor actually saving something. Plain page loads (GET) are
+	 * ignored: Divi and WordPress quietly update their own settings while admin
+	 * screens load, and treating that as a change would keep emptying the cache.
+	 */
+	private static function is_editor_request() {
+		if ( wp_doing_cron() || in_array( self::request_method(), array( 'GET', 'HEAD', '' ), true ) ) {
+			return false;
+		}
+		return is_user_logged_in() && ( current_user_can( 'edit_theme_options' ) || current_user_can( 'edit_others_posts' ) );
+	}
+
+	/* ------------------------------------------------------------------
+	 * Housekeeping and admin bar
+	 * ------------------------------------------------------------------ */
+
+	public static function garbage_collect() {
+		if ( ! is_dir( CSFD_CACHE_DIR ) ) {
+			return;
+		}
+		$hours = (int) csfd_get( 'cache_lifetime' );
+		$now   = time();
+		$files = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( CSFD_CACHE_DIR, FilesystemIterator::SKIP_DOTS ) );
+		foreach ( $files as $file ) {
+			$name = $file->getFilename();
+			$age  = $now - $file->getMTime();
+			$page = 'index.html' === $name || 'index.html.gz' === $name;
+			$form = self::FORM_FILE === $name;
+			if ( ( $page && $hours > 0 && $age > $hours * HOUR_IN_SECONDS ) || ( $form && $age > self::form_lifetime() ) || ( '.tmp' === substr( $name, -4 ) && $age > HOUR_IN_SECONDS ) ) {
+				wp_delete_file( $file->getPathname() );
+			}
+		}
+		foreach ( glob( CSFD_CACHE_DIR . '/.purge-*', GLOB_ONLYDIR ) ?: array() as $leftover ) {
+			csfd_delete_dir( $leftover );
+		}
+	}
+
+	public static function stats() {
+		$pages = 0;
+		$bytes = 0;
+		if ( is_dir( CSFD_CACHE_DIR ) ) {
+			$files = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( CSFD_CACHE_DIR, FilesystemIterator::SKIP_DOTS ) );
+			foreach ( $files as $file ) {
+				if ( in_array( $file->getFilename(), array( 'index.html', self::FORM_FILE ), true ) ) {
+					$pages++;
+				}
+				$bytes += $file->getSize();
+			}
+		}
+		return array( 'pages' => $pages, 'bytes' => $bytes );
+	}
+
+	public static function admin_bar( $bar ) {
+		if ( ! CSFD_Environment::page_cache_active() || ! current_user_can( 'edit_others_posts' ) ) {
+			return;
+		}
+		$purge = admin_url( 'admin-post.php?action=csfd_purge' );
+		$bar->add_node(
+			array(
+				'id'    => 'csfd',
+				'title' => esc_html__( 'Coyote Speed for Divi', 'coyote-speed-for-divi' ),
+			)
+		);
+		$bar->add_node(
+			array(
+				'parent' => 'csfd',
+				'id'     => 'csfd-purge-all',
+				'title'  => esc_html__( 'Purge page cache', 'coyote-speed-for-divi' ),
+				'href'   => wp_nonce_url( add_query_arg( 'scope', 'all', $purge ), 'csfd_purge' ),
+			)
+		);
+		if ( ! is_admin() && isset( $_SERVER['REQUEST_URI'] ) ) {
+			$current = ( is_ssl() ? 'https://' : 'http://' ) . self::site_host() . esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) );
+			$bar->add_node(
+				array(
+					'parent' => 'csfd',
+					'id'     => 'csfd-purge-page',
+					'title'  => esc_html__( 'Purge this page', 'coyote-speed-for-divi' ),
+					'href'   => wp_nonce_url( add_query_arg( array( 'scope' => 'url', 'url' => rawurlencode( esc_url_raw( $current ) ) ), $purge ), 'csfd_purge' ),
+				)
+			);
+		}
+		if ( current_user_can( 'manage_options' ) ) {
+			$bar->add_node(
+				array(
+					'parent' => 'csfd',
+					'id'     => 'csfd-settings',
+					'title'  => esc_html__( 'Settings', 'coyote-speed-for-divi' ),
+					'href'   => admin_url( 'options-general.php?page=coyote-speed-for-divi' ),
+				)
+			);
+		}
+	}
+}
