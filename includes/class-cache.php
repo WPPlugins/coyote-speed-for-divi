@@ -18,6 +18,8 @@ class CSFD_Cache {
 
 	const FORM_FILE  = 'index-forms.html';
 	const TIMED_FILE = 'index-timed.html';
+	/** Rules for TIMED_FILE: when it expires and which cookies get the live page. */
+	const RULES_FILE = 'index-timed.json';
 
 	private static $cacheable     = false;
 	private static $pending_purge = false;
@@ -116,6 +118,22 @@ class CSFD_Cache {
 			if ( ! is_readable( $file ) ) {
 				continue;
 			}
+			if ( self::TIMED_FILE === $name ) {
+				$rules = self::read_rules( $dir );
+				if ( null !== $rules ) {
+					// Visitors with a cookie one of Divi's conditions reads get the live page.
+					if ( CSFD_Conditions::visitor_has_rule_cookie( $rules['cookies'] ) ) {
+						return null;
+					}
+					$expired = $rules['expires'] > 0 ? time() >= $rules['expires'] : ( self::lifetime() > 0 && filemtime( $file ) < time() - self::lifetime() );
+					if ( $expired ) {
+						wp_delete_file( $file );
+						wp_delete_file( $dir . self::RULES_FILE );
+						continue;
+					}
+					return $file;
+				}
+			}
 			if ( $max_age > 0 && filemtime( $file ) < time() - $max_age ) {
 				wp_delete_file( $file );
 				wp_delete_file( $file . '.gz' );
@@ -204,13 +222,33 @@ class CSFD_Cache {
 			self::forget_request();
 			return;
 		}
+		// This visitor's version depends on their own cookie: show it, but don't keep it.
+		if ( CSFD_Conditions::RULES === $conditions && CSFD_Conditions::visitor_has_rule_cookie() ) {
+			return;
+		}
 		$form = self::has_nonce_form( $html );
 		// A developer can opt form pages out entirely with this filter.
 		if ( $form && ! apply_filters( 'csfd_cache_form_pages', true ) ) {
 			return;
 		}
-		if ( CSFD_Conditions::TIMED === $conditions ) {
-			self::store( $html, 'timed' );
+		if ( CSFD_Conditions::RULES === $conditions ) {
+			$expires = CSFD_Conditions::expires();
+			// Never longer than the "Refresh cached pages every" setting allows.
+			if ( $expires > 0 && self::lifetime() > 0 ) {
+				$expires = min( $expires, time() + self::lifetime() );
+			}
+			if ( $form ) {
+				$form_deadline = time() + self::form_lifetime();
+				$expires       = $expires > 0 ? min( $expires, $form_deadline ) : $form_deadline;
+			}
+			self::store(
+				$html,
+				'timed',
+				array(
+					'expires' => $expires,
+					'cookies' => CSFD_Conditions::cookies(),
+				)
+			);
 		} else {
 			self::store( $html, $form ? 'form' : 'page' );
 		}
@@ -241,10 +279,11 @@ class CSFD_Cache {
 	 * a Divi date and time condition as index-timed.html. Apache's rules ignore
 	 * both, so they are only ever sent by PHP after an age check.
 	 *
-	 * @param string $html The page.
-	 * @param string $kind "page", "form" or "timed".
+	 * @param string $html  The page.
+	 * @param string $kind  "page", "form" or "timed" (a page with rules from Divi's Conditions).
+	 * @param array  $rules For "timed": expires (Unix time, 0 for none) and cookies (names or prefixes).
 	 */
-	private static function store( $html, $kind = 'page' ) {
+	private static function store( $html, $kind = 'page', $rules = array() ) {
 		$dir = self::dir_for_request();
 		if ( ! $dir || ! wp_mkdir_p( $dir ) ) {
 			return;
@@ -271,10 +310,25 @@ class CSFD_Cache {
 		if ( 'form' === $kind ) {
 			$note = sprintf( ' (page with a form, refreshed every %s)', human_time_diff( 0, self::form_lifetime() ) );
 		} elseif ( 'timed' === $kind ) {
-			$note = sprintf( ' (page with Divi date and time conditions, refreshed every %s)', human_time_diff( 0, self::timed_lifetime() ) );
+			$rules = array(
+				'expires' => isset( $rules['expires'] ) ? max( 0, (int) $rules['expires'] ) : time() + self::timed_lifetime(),
+				'cookies' => isset( $rules['cookies'] ) ? array_values( array_map( 'strval', (array) $rules['cookies'] ) ) : array(),
+			);
+			$parts = array();
+			if ( $rules['expires'] > 0 ) {
+				$parts[] = 'refreshed at ' . gmdate( 'Y-m-d H:i', $rules['expires'] ) . ' UTC';
+			}
+			if ( $rules['cookies'] ) {
+				$parts[] = 'visitors with the cookie ' . implode( ' or ', $rules['cookies'] ) . ' get the live page';
+			}
+			$note = ' (page with Divi conditions: ' . implode( '; ', $parts ) . ')';
 		}
-		$html .= "\n<!-- Cached by Coyote Speed for Divi " . gmdate( 'Y-m-d H:i:s' ) . ' UTC' . $note . ' -->';
+		$html .= "\n<!-- Cached by Coyote Speed for Divi " . gmdate( 'Y-m-d H:i:s' ) . ' UTC' . str_replace( '--', '- -', $note ) . ' -->';
 
+		if ( 'timed' === $kind ) {
+			// Rules first, so the page is never served without them.
+			self::atomic_write( $dir . self::RULES_FILE, (string) wp_json_encode( $rules ) );
+		}
 		if ( 'page' !== $kind ) {
 			self::atomic_write( $dir . $files[ $kind ], $html );
 			return;
@@ -289,7 +343,29 @@ class CSFD_Cache {
 	 * Every file a cached page can be stored as.
 	 */
 	private static function page_files() {
-		return array( 'index.html', 'index.html.gz', self::FORM_FILE, self::TIMED_FILE );
+		return array( 'index.html', 'index.html.gz', self::FORM_FILE, self::TIMED_FILE, self::RULES_FILE );
+	}
+
+	/**
+	 * The rules saved beside a timed page, or null if there are none (pages
+	 * cached by 1.6.2, which only had a fixed 15-minute life).
+	 *
+	 * @param string $dir The page's cache folder.
+	 * @return array|null
+	 */
+	private static function read_rules( $dir ) {
+		$file = $dir . self::RULES_FILE;
+		if ( ! is_readable( $file ) ) {
+			return null;
+		}
+		$rules = json_decode( (string) file_get_contents( $file ), true ); // phpcs:ignore WordPress.WP.AlternativeFunctions.file_get_contents_file_get_contents -- small local file written by this plugin.
+		if ( ! is_array( $rules ) ) {
+			return null;
+		}
+		return array(
+			'expires' => isset( $rules['expires'] ) ? (int) $rules['expires'] : 0,
+			'cookies' => isset( $rules['cookies'] ) ? array_map( 'strval', (array) $rules['cookies'] ) : array(),
+		);
 	}
 
 	/**
@@ -347,7 +423,7 @@ class CSFD_Cache {
 				'Header set X-Coyote-Cache "HIT"',
 				'</IfModule>',
 				'# Form and timed pages are only sent by PHP, after an age check',
-				'<FilesMatch "^index-(forms|timed)\.html$">',
+				'<FilesMatch "^index-(forms|timed)\.(html|json)$">',
 				'<IfModule mod_authz_core.c>',
 				'Require all denied',
 				'</IfModule>',
@@ -697,8 +773,21 @@ class CSFD_Cache {
 			$age  = $now - $file->getMTime();
 			$page = 'index.html' === $name || 'index.html.gz' === $name;
 			$form  = self::FORM_FILE === $name;
-			$timed = self::TIMED_FILE === $name;
-			if ( ( $page && $hours > 0 && $age > $hours * HOUR_IN_SECONDS ) || ( $form && $age > self::form_lifetime() ) || ( $timed && $age > self::timed_lifetime() ) || ( '.tmp' === substr( $name, -4 ) && $age > HOUR_IN_SECONDS ) ) {
+			$timed = false;
+			if ( self::TIMED_FILE === $name ) {
+				$rules = self::read_rules( $file->getPath() . '/' );
+				if ( null === $rules ) {
+					$timed = $age > self::timed_lifetime(); // Cached by 1.6.2.
+				} elseif ( $rules['expires'] > 0 ) {
+					$timed = $now >= $rules['expires'];
+				} else {
+					$timed = $hours > 0 && $age > $hours * HOUR_IN_SECONDS;
+				}
+				if ( $timed ) {
+					wp_delete_file( $file->getPath() . '/' . self::RULES_FILE );
+				}
+			}
+			if ( ( $page && $hours > 0 && $age > $hours * HOUR_IN_SECONDS ) || ( $form && $age > self::form_lifetime() ) || $timed || ( '.tmp' === substr( $name, -4 ) && $age > HOUR_IN_SECONDS ) ) {
 				wp_delete_file( $file->getPathname() );
 			}
 		}

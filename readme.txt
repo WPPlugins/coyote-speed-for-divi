@@ -4,7 +4,7 @@ Tags: cache, performance, page speed, divi, webp
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.2
+Stable tag: 1.7.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -25,7 +25,7 @@ Coyote Speed for Divi is an independent plugin made by Wiredcoyote Digital. It i
 * **Page caching.** Each page is saved as a ready-made file. On Apache and LiteSpeed servers it's sent straight from disk without loading WordPress at all.
 * **Divi-aware cache clearing.** The cache clears itself when you save pages, posts or menus, or change Divi presets, design variables, Theme Builder templates or theme options.
 * **Never caches what it shouldn't.** Logged-in users, the Divi Visual Builder, previews, searches and 404 pages always get the live site.
-* **Respects Divi's Conditions.** Pages where Divi shows or hides modules by cookie, browser, operating system, page visits or number of views are never cached, so every visitor sees the right version. Pages with date and time conditions are cached but refreshed every 15 minutes. Logged-in, user role and URL parameter conditions work as normal.
+* **Understands Divi's Conditions.** Date and time conditions refresh the page at the exact moment they change, not on a timer, and a one-off rule that has passed caches normally. For cookie, page visit and cart conditions, visitors without the cookie get the cached page and those with it get the live page. Pages using number of views, browser or operating system conditions aren't cached. Logged-in, user role and URL parameter conditions work as normal.
 * **Form-safe caching.** Pages with forms, such as Divi contact forms and Divi Form Builder, are cached too. They're refreshed every 6 hours, so the form's security code never expires before a visitor sends it. That means one-page sites with a contact form get cached as well.
 * **Browser caching and compression.** Divi's generated CSS is always re-checked, so design changes show up straight away.
 * **Removes WordPress extras most Divi sites never use:** emoji scripts, embeds, XML-RPC, header clutter, Dashicons for visitors, block-editor CSS on Divi-built pages and self-pingbacks. It also calms the Heartbeat and limits revisions.
@@ -76,11 +76,12 @@ Pro is sold yearly for 1 site, 5 sites or unlimited sites. [See Pro pricing](htt
 
 Yes. Divi decides who sees a module with conditions when it builds the page, so the plugin checks each page's conditions before caching it:
 
-* Cookie, browser, operating system, page or post visit, number of views, product purchased and cart contents: the page is never cached, because different visitors see different versions.
-* Date and time, and product stock: the page is cached, but refreshed every 15 minutes, so a section set to appear at 9am shows by 9.15 at the latest.
-* Logged-in status, user role and URL parameter: cached as normal. Logged-in visitors and addresses with a query string always get the live page anyway.
+* **Date and time:** the page is kept until the next moment the condition could change (the date and time you set, midnight, or the "from" and "until" times), then rebuilt. A rule such as "show after 9am on Friday" is cached until exactly 9am on Friday, then cached normally from then on.
+* **Cookie, page or post visit, cart contents:** Divi decides these from a cookie. Visitors without that cookie, which is most of them, get the cached page. Visitors with it get the live page, and their version is never saved.
+* **Number of views, browser, operating system:** the page isn't cached. Divi updates its view counter with a cookie on every visit, and browser or system checks would need a separate copy per device.
+* **Logged-in status, user role, URL parameter, product purchased and the rest:** cached as normal.
 
-Conditions set in a Divi preset are included. Developers can change the 15 minutes with the `csfd_timed_lifetime` filter, and how any condition is treated with `csfd_condition_cache_level`.
+Pages Divi tracks visits on, for a "has visited" condition elsewhere on the site, aren't cached either, so that Divi can record the visit. Conditions set in a Divi preset are included. Developers can change how any condition is treated with the `csfd_condition_cache_level` filter.
 
 = How do I know caching is working? =
 
@@ -148,6 +149,12 @@ The scripts listed in the settings page's "Delay until the visitor interacts" bo
 4. Database clean-up and recommended Divi settings.
 
 == Changelog ==
+
+= 1.7.0 =
+* Improved: pages with Divi date and time conditions are refreshed at the exact moment a condition changes, instead of every 15 minutes. One-off rules that have passed cache normally.
+* Improved: pages with cookie, page visit, post visit and cart conditions are cached for visitors without the cookie. Visitors with it get the live page.
+* Fixed: pages Divi tracks visits on (for a "has visited" condition elsewhere) are no longer cached, so Divi can record the visit.
+* Product purchased conditions now cache normally, because they never apply to logged-out visitors.
 
 = 1.6.2 =
 * New: pages that use Divi's Conditions are cached safely. Cookie, browser, operating system and visit conditions: never cached. Date and time conditions: refreshed every 15 minutes.
