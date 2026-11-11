@@ -4,7 +4,7 @@ Tags: cache, performance, page speed, divi, webp
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.1
+Stable tag: 1.6.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -25,6 +25,7 @@ Coyote Speed for Divi is an independent plugin made by Wiredcoyote Digital. It i
 * **Page caching.** Each page is saved as a ready-made file. On Apache and LiteSpeed servers it's sent straight from disk without loading WordPress at all.
 * **Divi-aware cache clearing.** The cache clears itself when you save pages, posts or menus, or change Divi presets, design variables, Theme Builder templates or theme options.
 * **Never caches what it shouldn't.** Logged-in users, the Divi Visual Builder, previews, searches and 404 pages always get the live site.
+* **Respects Divi's Conditions.** Pages where Divi shows or hides modules by cookie, browser, operating system, page visits or number of views are never cached, so every visitor sees the right version. Pages with date and time conditions are cached but refreshed every 15 minutes. Logged-in, user role and URL parameter conditions work as normal.
 * **Form-safe caching.** Pages with forms, such as Divi contact forms and Divi Form Builder, are cached too. They're refreshed every 6 hours, so the form's security code never expires before a visitor sends it. That means one-page sites with a contact form get cached as well.
 * **Browser caching and compression.** Divi's generated CSS is always re-checked, so design changes show up straight away.
 * **Removes WordPress extras most Divi sites never use:** emoji scripts, embeds, XML-RPC, header clutter, Dashicons for visitors, block-editor CSS on Divi-built pages and self-pingbacks. It also calms the Heartbeat and limits revisions.
@@ -70,6 +71,16 @@ Pro is sold yearly for 1 site, 5 sites or unlimited sites. [See Pro pricing](htt
 4. Open your site in a private window and check it. Then switch on the optional extras one at a time, checking menus, sliders and forms after each.
 
 == Frequently Asked Questions ==
+
+= Does it work with Divi's Conditions (show or hide a module by date, cookie and so on)? =
+
+Yes. Divi decides who sees a module with conditions when it builds the page, so the plugin checks each page's conditions before caching it:
+
+* Cookie, browser, operating system, page or post visit, number of views, product purchased and cart contents: the page is never cached, because different visitors see different versions.
+* Date and time, and product stock: the page is cached, but refreshed every 15 minutes, so a section set to appear at 9am shows by 9.15 at the latest.
+* Logged-in status, user role and URL parameter: cached as normal. Logged-in visitors and addresses with a query string always get the live page anyway.
+
+Conditions set in a Divi preset are included. Developers can change the 15 minutes with the `csfd_timed_lifetime` filter, and how any condition is treated with `csfd_condition_cache_level`.
 
 = How do I know caching is working? =
 
@@ -137,6 +148,9 @@ The scripts listed in the settings page's "Delay until the visitor interacts" bo
 4. Database clean-up and recommended Divi settings.
 
 == Changelog ==
+
+= 1.6.2 =
+* New: pages that use Divi's Conditions are cached safely. Cookie, browser, operating system and visit conditions: never cached. Date and time conditions: refreshed every 15 minutes.
 
 = 1.6.1 =
 * New: warns when SiteGround Speed Optimizer's "Combine CSS Files" is on, which can break Divi 5 layouts for logged-out visitors.

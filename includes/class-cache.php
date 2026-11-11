@@ -16,7 +16,8 @@ defined( 'ABSPATH' ) || exit;
 
 class CSFD_Cache {
 
-	const FORM_FILE = 'index-forms.html';
+	const FORM_FILE  = 'index-forms.html';
+	const TIMED_FILE = 'index-timed.html';
 
 	private static $cacheable     = false;
 	private static $pending_purge = false;
@@ -51,6 +52,7 @@ class CSFD_Cache {
 		}
 		if ( CSFD_Environment::page_cache_active() && self::request_is_cacheable() ) {
 			self::$cacheable = true;
+			CSFD_Conditions::watch();
 		}
 		if ( self::$cacheable || has_filter( 'csfd_html' ) ) {
 			ob_start( array( __CLASS__, 'end_buffer' ) );
@@ -105,8 +107,9 @@ class CSFD_Cache {
 			return null;
 		}
 		$variants = array(
-			'index.html'    => self::lifetime(),
-			self::FORM_FILE => self::form_lifetime(),
+			'index.html'     => self::lifetime(),
+			self::FORM_FILE  => self::form_lifetime(),
+			self::TIMED_FILE => self::timed_lifetime(),
 		);
 		foreach ( $variants as $name => $max_age ) {
 			$file = $dir . $name;
@@ -148,6 +151,16 @@ class CSFD_Cache {
 		return max( 900, $life );
 	}
 
+	/**
+	 * Pages with a Divi date and time (or product stock) condition. A short life
+	 * means a section set to appear at 9am, or a sale banner set to end at
+	 * midnight, is at most this late. Change it with the csfd_timed_lifetime filter.
+	 */
+	public static function timed_lifetime() {
+		$life = (int) apply_filters( 'csfd_timed_lifetime', 15 * MINUTE_IN_SECONDS );
+		return max( MINUTE_IN_SECONDS, min( $life, self::form_lifetime() ) );
+	}
+
 	public static function serve_early() {
 		$file = self::early_file();
 		if ( ! $file ) {
@@ -174,13 +187,33 @@ class CSFD_Cache {
 		}
 
 		if ( self::$cacheable && ! ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) ) {
-			$form = self::has_nonce_form( $filtered );
-			// A developer can opt form pages out entirely with this filter.
-			if ( ! $form || apply_filters( 'csfd_cache_form_pages', true ) ) {
-				self::store( $filtered, $form );
-			}
+			self::store_page( $filtered );
 		}
 		return $filtered;
+	}
+
+	/**
+	 * Decides how the finished page is cached, if at all.
+	 *
+	 * @param string $html The finished page.
+	 */
+	private static function store_page( $html ) {
+		$conditions = CSFD_Conditions::level();
+		if ( CSFD_Conditions::NEVER === $conditions ) {
+			// Divi shows this page differently to different visitors.
+			self::forget_request();
+			return;
+		}
+		$form = self::has_nonce_form( $html );
+		// A developer can opt form pages out entirely with this filter.
+		if ( $form && ! apply_filters( 'csfd_cache_form_pages', true ) ) {
+			return;
+		}
+		if ( CSFD_Conditions::TIMED === $conditions ) {
+			self::store( $html, 'timed' );
+		} else {
+			self::store( $html, $form ? 'form' : 'page' );
+		}
 	}
 
 	private static function is_html_response() {
@@ -204,10 +237,14 @@ class CSFD_Cache {
 
 	/**
 	 * Normal pages are saved as index.html (plus a gzipped copy), which Apache
-	 * serves directly. Form pages are saved as index-forms.html, which Apache's
-	 * rules ignore, so they are only ever sent by PHP after an age check.
+	 * serves directly. Form pages are saved as index-forms.html and pages with
+	 * a Divi date and time condition as index-timed.html. Apache's rules ignore
+	 * both, so they are only ever sent by PHP after an age check.
+	 *
+	 * @param string $html The page.
+	 * @param string $kind "page", "form" or "timed".
 	 */
-	private static function store( $html, $form = false ) {
+	private static function store( $html, $kind = 'page' ) {
 		$dir = self::dir_for_request();
 		if ( ! $dir || ! wp_mkdir_p( $dir ) ) {
 			return;
@@ -216,24 +253,57 @@ class CSFD_Cache {
 			self::write_folder_files();
 		}
 
-		// A page that gains or loses a form must not leave the other copy behind.
-		$stale = $form ? array( 'index.html', 'index.html.gz' ) : array( self::FORM_FILE );
-		foreach ( $stale as $name ) {
-			if ( file_exists( $dir . $name ) ) {
+		$files = array(
+			'page'  => 'index.html',
+			'form'  => self::FORM_FILE,
+			'timed' => self::TIMED_FILE,
+		);
+		$kind  = isset( $files[ $kind ] ) ? $kind : 'page';
+
+		// A page that changes kind (gains a form, say) must not leave an older copy behind.
+		foreach ( self::page_files() as $name ) {
+			if ( $name !== $files[ $kind ] && ! ( 'page' === $kind && 'index.html.gz' === $name ) && file_exists( $dir . $name ) ) {
 				wp_delete_file( $dir . $name );
 			}
 		}
 
-		$note  = $form ? sprintf( ' (page with a form, refreshed every %s)', human_time_diff( 0, self::form_lifetime() ) ) : '';
+		$note = '';
+		if ( 'form' === $kind ) {
+			$note = sprintf( ' (page with a form, refreshed every %s)', human_time_diff( 0, self::form_lifetime() ) );
+		} elseif ( 'timed' === $kind ) {
+			$note = sprintf( ' (page with Divi date and time conditions, refreshed every %s)', human_time_diff( 0, self::timed_lifetime() ) );
+		}
 		$html .= "\n<!-- Cached by Coyote Speed for Divi " . gmdate( 'Y-m-d H:i:s' ) . ' UTC' . $note . ' -->';
 
-		if ( $form ) {
-			self::atomic_write( $dir . self::FORM_FILE, $html );
+		if ( 'page' !== $kind ) {
+			self::atomic_write( $dir . $files[ $kind ], $html );
 			return;
 		}
 		self::atomic_write( $dir . 'index.html', $html );
 		if ( function_exists( 'gzencode' ) ) {
 			self::atomic_write( $dir . 'index.html.gz', gzencode( $html, 6 ) );
+		}
+	}
+
+	/**
+	 * Every file a cached page can be stored as.
+	 */
+	private static function page_files() {
+		return array( 'index.html', 'index.html.gz', self::FORM_FILE, self::TIMED_FILE );
+	}
+
+	/**
+	 * Removes any cached copy of the current address, for a page that must not be cached.
+	 */
+	private static function forget_request() {
+		$dir = self::dir_for_request();
+		if ( ! $dir ) {
+			return;
+		}
+		foreach ( self::page_files() as $name ) {
+			if ( file_exists( $dir . $name ) ) {
+				wp_delete_file( $dir . $name );
+			}
 		}
 	}
 
@@ -276,8 +346,8 @@ class CSFD_Cache {
 				'Header set Cache-Control "no-cache, must-revalidate, max-age=0"',
 				'Header set X-Coyote-Cache "HIT"',
 				'</IfModule>',
-				'# Form pages are only sent by PHP, after an age check',
-				'<FilesMatch "^index-forms\.html$">',
+				'# Form and timed pages are only sent by PHP, after an age check',
+				'<FilesMatch "^index-(forms|timed)\.html$">',
 				'<IfModule mod_authz_core.c>',
 				'Require all denied',
 				'</IfModule>',
@@ -399,7 +469,7 @@ class CSFD_Cache {
 			return;
 		}
 		$dir = CSFD_CACHE_DIR . '/' . $host . $path;
-		foreach ( array( 'index.html', 'index.html.gz', self::FORM_FILE ) as $name ) {
+		foreach ( self::page_files() as $name ) {
 			if ( file_exists( $dir . $name ) ) {
 				wp_delete_file( $dir . $name );
 			}
@@ -626,8 +696,9 @@ class CSFD_Cache {
 			$name = $file->getFilename();
 			$age  = $now - $file->getMTime();
 			$page = 'index.html' === $name || 'index.html.gz' === $name;
-			$form = self::FORM_FILE === $name;
-			if ( ( $page && $hours > 0 && $age > $hours * HOUR_IN_SECONDS ) || ( $form && $age > self::form_lifetime() ) || ( '.tmp' === substr( $name, -4 ) && $age > HOUR_IN_SECONDS ) ) {
+			$form  = self::FORM_FILE === $name;
+			$timed = self::TIMED_FILE === $name;
+			if ( ( $page && $hours > 0 && $age > $hours * HOUR_IN_SECONDS ) || ( $form && $age > self::form_lifetime() ) || ( $timed && $age > self::timed_lifetime() ) || ( '.tmp' === substr( $name, -4 ) && $age > HOUR_IN_SECONDS ) ) {
 				wp_delete_file( $file->getPathname() );
 			}
 		}
@@ -642,7 +713,7 @@ class CSFD_Cache {
 		if ( is_dir( CSFD_CACHE_DIR ) ) {
 			$files = new RecursiveIteratorIterator( new RecursiveDirectoryIterator( CSFD_CACHE_DIR, FilesystemIterator::SKIP_DOTS ) );
 			foreach ( $files as $file ) {
-				if ( in_array( $file->getFilename(), array( 'index.html', self::FORM_FILE ), true ) ) {
+				if ( in_array( $file->getFilename(), array( 'index.html', self::FORM_FILE, self::TIMED_FILE ), true ) ) {
 					$pages++;
 				}
 				$bytes += $file->getSize();

@@ -580,7 +580,7 @@ class CSFD_Admin {
 			self::toggle(
 				'page_cache',
 				__( 'Cache pages', 'coyote-speed-for-divi' ),
-				__( 'Saves each page as a ready-made file and serves it without running WordPress or Divi. This is the biggest speed gain. Logged-in users always see the live site. Pages with forms (Divi contact forms, Divi Form Builder and most others) are cached too, but refreshed every 6 hours so their security codes never expire.', 'coyote-speed-for-divi' )
+				__( 'Saves each page as a ready-made file and serves it without running WordPress or Divi. This is the biggest speed gain. Logged-in users always see the live site. Pages with forms (Divi contact forms, Divi Form Builder and most others) are cached too, but refreshed every 6 hours so their security codes never expire. Pages using Divi\'s Conditions are handled for you: cookie, browser, operating system and visit conditions mean the page is never cached, and date and time conditions mean it\'s refreshed every 15 minutes.', 'coyote-speed-for-divi' )
 			);
 			self::number( 'cache_lifetime', __( 'Refresh cached pages every', 'coyote-speed-for-divi' ), 0, 168, __( 'hours', 'coyote-speed-for-divi' ) );
 			?>
