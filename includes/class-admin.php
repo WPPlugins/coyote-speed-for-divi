@@ -361,6 +361,7 @@ class CSFD_Admin {
 			<h1><?php esc_html_e( 'Coyote Speed for Divi', 'coyote-speed-for-divi' ); ?></h1>
 			<?php
 			self::render_status();
+			self::render_compatibility();
 			?>
 			<form method="post" action="options.php">
 				<?php
@@ -501,6 +502,50 @@ class CSFD_Admin {
 		<?php
 	}
 
+	/**
+	 * One line about Pro, shown only where Pro solves the problem just described,
+	 * and only when Pro isn't installed. Developers can hide it with the
+	 * csfd_show_pro_hints filter.
+	 *
+	 * @param array $blockers Reasons page caching is paused.
+	 */
+	private static function render_pro_hints( $blockers ) {
+		if ( defined( 'CSFD_PRO_VERSION' ) || ! apply_filters( 'csfd_show_pro_hints', true ) ) {
+			return;
+		}
+		$hints = array();
+		if ( isset( $blockers['dynamic'] ) && 'WooCommerce' === $blockers['dynamic'] ) {
+			$hints[] = __( 'Coyote Speed for Divi Pro adds page caching built for WooCommerce shops, so baskets and checkouts are never served from the cache.', 'coyote-speed-for-divi' );
+		}
+		if ( isset( $blockers['host'] ) || isset( $blockers['host_cache'] ) ) {
+			$hints[] = __( 'Coyote Speed for Divi Pro can clear SiteGround, WP Engine, Kinsta, Pantheon, LiteSpeed and Cloudways caches for you, whenever this plugin clears its own.', 'coyote-speed-for-divi' );
+		}
+		foreach ( $hints as $hint ) {
+			printf(
+				'<p class="csfd-pro-hint">%1$s <a href="%2$s" target="_blank" rel="noopener">%3$s</a></p>',
+				esc_html( $hint ),
+				esc_url( 'https://wiredcoyotedigital.com/coyote-speed-for-divi/' ),
+				esc_html__( 'About Pro', 'coyote-speed-for-divi' )
+			);
+		}
+	}
+
+	/**
+	 * Warnings about other plugins' settings known to break Divi 5 layouts.
+	 */
+	private static function render_compatibility() {
+		$divi = csfd_divi_version();
+		if ( '' === $divi || version_compare( $divi, '5.0', '<' ) || ! CSFD_Environment::sg_combined_css() ) {
+			return;
+		}
+		?>
+		<div class="notice notice-warning inline csfd-inline-notice">
+			<p><strong><?php esc_html_e( 'SiteGround\'s "Combine CSS Files" is switched on.', 'coyote-speed-for-divi' ); ?></strong> <?php esc_html_e( 'On Divi 5 it changes the order of Divi\'s styles, which can break layouts for logged-out visitors. A common sign is a menu dropping onto its own line below the logo. You won\'t see it while logged in.', 'coyote-speed-for-divi' ); ?></p>
+			<p><?php esc_html_e( 'Turn it off under Speed Optimizer, then Frontend, then CSS, and purge SiteGround\'s cache. "Minify CSS Files" can stay on. Divi already loads only the CSS each page needs, so nothing is lost. Then click "Check hosting again" above to clear this message.', 'coyote-speed-for-divi' ); ?></p>
+		</div>
+		<?php
+	}
+
 	private static function render_page_cache() {
 		$blockers = CSFD_Environment::page_cache_blockers();
 		$members  = CSFD_Environment::membership_plugins();
@@ -516,6 +561,7 @@ class CSFD_Admin {
 						<?php endforeach; ?>
 					</ul>
 					<p><?php esc_html_e( 'Caching switches itself back on if this changes.', 'coyote-speed-for-divi' ); ?></p>
+					<?php self::render_pro_hints( $blockers ); ?>
 				</div>
 			<?php elseif ( $members && csfd_on( 'page_cache' ) ) : ?>
 				<div class="notice notice-info inline csfd-inline-notice">

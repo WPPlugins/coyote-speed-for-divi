@@ -4,7 +4,7 @@ Tags: cache, performance, page speed, divi, webp
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.6.0
+Stable tag: 1.6.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -48,6 +48,18 @@ Page caching steps aside automatically, while every other feature keeps working,
 * the site is part of a multisite network (not yet tested).
 
 Caching switches itself back on if the situation changes.
+
+= Coyote Speed for Divi Pro =
+
+Everything above is free, with no locked features or upgrade nags. For shops, managed hosts and Cloudflare, there's an optional paid add-on, [Coyote Speed for Divi Pro](https://wiredcoyotedigital.com/coyote-speed-for-divi/). It uses the same settings page and adds:
+
+* **Shop-safe WooCommerce caching.** Shop, product and category pages are cached for browsing visitors. Anyone with something in their basket gets the live site, basket, checkout and account pages are never cached, and a product's page refreshes when its stock changes.
+* **Host cache clearing.** On SiteGround, WP Engine, Kinsta, Pantheon, LiteSpeed and Cloudways, the host's own page cache is cleared automatically whenever this plugin clears its cache.
+* **Cloudflare cache clearing**, for one page or the whole site.
+* **Preloading.** After the cache is cleared, and once a day, every page in your sitemap is visited in the background, so the first real visitor gets a cached page.
+* **Settings export and import**, to set up your next site in two clicks.
+
+Pro is sold yearly for 1 site, 5 sites or unlimited sites. [See Pro pricing](https://wiredcoyotedigital.com/coyote-speed-for-divi/#pricing).
 
 
 == Installation ==
@@ -125,6 +137,11 @@ The scripts listed in the settings page's "Delay until the visitor interacts" bo
 4. Database clean-up and recommended Divi settings.
 
 == Changelog ==
+
+= 1.6.1 =
+* New: warns when SiteGround Speed Optimizer's "Combine CSS Files" is on, which can break Divi 5 layouts for logged-out visitors.
+* New: where page caching is paused for a shop or a host cache, a one-line note says what the optional Pro add-on does about it.
+* Readme: describes the Pro add-on.
 
 = 1.6.0 =
 * First public release.

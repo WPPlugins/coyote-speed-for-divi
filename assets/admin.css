@@ -22,3 +22,5 @@
 .csfd .csfd-caution { font-weight: normal; color: #b32d2e; }
 .csfd .csfd-db-table { max-width: 600px; }
 .csfd .csfd-db-table td + td { text-align: right; }
+.csfd > .csfd-inline-notice { max-width: 942px; box-sizing: border-box; }
+.csfd .csfd-pro-hint { margin-top: 10px; padding-top: 8px; border-top: 1px solid #f0e2b6; color: #50575e; }

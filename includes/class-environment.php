@@ -295,6 +295,15 @@ class CSFD_Environment {
 	}
 
 	/**
+	 * Whether SiteGround Speed Optimizer was combining CSS files at the last check.
+	 * On Divi 5 that reorders Divi's styles and can break layouts for visitors.
+	 */
+	public static function sg_combined_css() {
+		$check = get_option( 'csfd_host_cache' );
+		return is_array( $check ) && ! empty( $check['sg_combined_css'] );
+	}
+
+	/**
 	 * A host cache header that was present but never served a stored page, or ''.
 	 */
 	public static function host_cache_idle() {
@@ -329,8 +338,9 @@ class CSFD_Environment {
 		if ( ! $force && is_array( $check ) && ! empty( $check['checked'] ) && $check['checked'] > time() - 12 * HOUR_IN_SECONDS ) {
 			return;
 		}
-		$found = '';
-		$idle  = '';
+		$found    = '';
+		$idle     = '';
+		$combined = false;
 		// The first request may only warm the host's cache; the second shows whether it serves from it.
 		for ( $attempt = 0; $attempt < 2 && ! $found; $attempt++ ) {
 			$response = wp_remote_get(
@@ -342,6 +352,10 @@ class CSFD_Environment {
 			);
 			if ( is_wp_error( $response ) ) {
 				break;
+			}
+			// SiteGround Speed Optimizer's "Combine CSS Files" leaves a file with this name in the page.
+			if ( false !== strpos( (string) wp_remote_retrieve_body( $response ), 'siteground-optimizer-combined-css' ) ) {
+				$combined = true;
 			}
 			foreach ( self::host_cache_headers() as $name => $label ) {
 				$value = (string) wp_remote_retrieve_header( $response, $name );
@@ -362,9 +376,10 @@ class CSFD_Environment {
 		update_option(
 			'csfd_host_cache',
 			array(
-				'checked' => time(),
-				'header'  => $found,
-				'idle'    => $found ? '' : $idle,
+				'checked'         => time(),
+				'header'          => $found,
+				'idle'            => $found ? '' : $idle,
+				'sg_combined_css' => $combined,
 			),
 			true
 		);
