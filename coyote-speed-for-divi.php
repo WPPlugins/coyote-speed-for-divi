@@ -3,7 +3,7 @@
  * Plugin Name:       Coyote Speed for Divi
  * Plugin URI:        https://wiredcoyotedigital.com/coyote-speed-for-divi/
  * Description:       A lean speed plugin for Divi 5 sites. Page caching, bloat removal, browser caching, WebP images, local Google Fonts and a database tidy-up. Nothing else.
- * Version:           1.7.0
+ * Version:           1.7.1
  * Requires at least: 6.4
  * Requires PHP:      7.4
  * Author:            Wiredcoyote Digital
@@ -15,7 +15,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'CSFD_VERSION', '1.7.0' );
+define( 'CSFD_VERSION', '1.7.1' );
 define( 'CSFD_FILE', __FILE__ );
 define( 'CSFD_DIR', plugin_dir_path( __FILE__ ) );
 define( 'CSFD_URL', plugin_dir_url( __FILE__ ) );

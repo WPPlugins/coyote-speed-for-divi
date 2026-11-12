@@ -22,6 +22,7 @@ class CSFD_Cache {
 	const RULES_FILE = 'index-timed.json';
 
 	private static $cacheable     = false;
+	private static $guarding      = false;
 	private static $pending_purge = false;
 
 	/**
@@ -52,11 +53,17 @@ class CSFD_Cache {
 		if ( is_admin() || csfd_is_builder() ) {
 			return;
 		}
-		if ( CSFD_Environment::page_cache_active() && self::request_is_cacheable() ) {
+		$cacheable = self::request_is_cacheable();
+		if ( $cacheable && CSFD_Environment::page_cache_active() ) {
 			self::$cacheable = true;
 			CSFD_Conditions::watch();
+		} elseif ( $cacheable && apply_filters( 'csfd_guard_other_caches', true ) ) {
+			// Another cache (the host's, Cloudflare's or another plugin's) may keep
+			// this page. Watch its Divi conditions so that cache can be told not to.
+			self::$guarding = true;
+			CSFD_Conditions::watch();
 		}
-		if ( self::$cacheable || has_filter( 'csfd_html' ) ) {
+		if ( self::$cacheable || self::$guarding || has_filter( 'csfd_html' ) ) {
 			ob_start( array( __CLASS__, 'end_buffer' ) );
 		}
 	}
@@ -207,7 +214,46 @@ class CSFD_Cache {
 		if ( self::$cacheable && ! ( defined( 'DONOTCACHEPAGE' ) && DONOTCACHEPAGE ) ) {
 			self::store_page( $filtered );
 		}
+		if ( self::$guarding ) {
+			$note = self::guard_note();
+			if ( '' !== $note ) {
+				self::keep_out_of_other_caches();
+				$filtered .= $note;
+			}
+		}
 		return $filtered;
+	}
+
+	/**
+	 * When another cache is in charge, the line to add to a page that cache
+	 * mustn't keep, or '' if it can keep it. Such caches give every visitor the
+	 * same copy and know nothing of Divi's rules: when a date condition changes,
+	 * who has a cookie, which browser is visiting. A date rule that has passed
+	 * for good leaves the page normal, so it stays cacheable.
+	 */
+	public static function guard_note() {
+		if ( CSFD_Conditions::NONE === CSFD_Conditions::level() ) {
+			return '';
+		}
+		return "\n<!-- Coyote Speed for Divi: asked caches not to keep this page, because of its Divi conditions (" . str_replace( '--', '- -', implode( ', ', CSFD_Conditions::names() ) ) . ') -->';
+	}
+
+	/**
+	 * Tells other caches not to keep this response, the same way Divi does on
+	 * its first visit after CSS changes: the DONOTCACHEPAGE constant (most
+	 * caching plugins), headers (SiteGround's Dynamic Cache, Nginx and CDN caches
+	 * such as Cloudflare) and LiteSpeed Cache's own action.
+	 */
+	private static function keep_out_of_other_caches() {
+		if ( ! defined( 'DONOTCACHEPAGE' ) ) {
+			define( 'DONOTCACHEPAGE', true ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedConstantFound -- the standard constant caching plugins read.
+		}
+		if ( ! headers_sent() ) {
+			header( 'Cache-Control: no-store, no-cache, must-revalidate, max-age=0' );
+			header( 'X-Cache-Enabled: False' );
+			header( 'X-Coyote-Cache: SKIP (Divi conditions)' );
+		}
+		do_action( 'litespeed_control_set_nocache', 'Divi conditions' ); // phpcs:ignore WordPress.NamingConventions.PrefixAllGlobals.NonPrefixedHooknameFound -- LiteSpeed Cache's own action.
 	}
 
 	/**

@@ -561,6 +561,9 @@ class CSFD_Admin {
 						<?php endforeach; ?>
 					</ul>
 					<p><?php esc_html_e( 'Caching switches itself back on if this changes.', 'coyote-speed-for-divi' ); ?></p>
+					<?php if ( array_intersect_key( $blockers, array_flip( array( 'host', 'host_cache', 'plugin' ) ) ) ) : ?>
+						<p><?php esc_html_e( 'That other cache gives every visitor the same saved copy, so it can\'t follow Divi\'s Conditions. Pages with cookie, page visit, cart, date and time, number of views, browser or operating system conditions are sent with a "don\'t keep this page" instruction, so visitors always see the right version. Other pages are cached as normal.', 'coyote-speed-for-divi' ); ?></p>
+					<?php endif; ?>
 					<?php self::render_pro_hints( $blockers ); ?>
 				</div>
 			<?php elseif ( $members && csfd_on( 'page_cache' ) ) : ?>

@@ -4,7 +4,7 @@ Tags: cache, performance, page speed, divi, webp
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.7.0
+Stable tag: 1.7.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -74,7 +74,7 @@ Pro is sold yearly for 1 site, 5 sites or unlimited sites. [See Pro pricing](htt
 
 = Does it work with Divi's Conditions (show or hide a module by date, cookie and so on)? =
 
-Yes. Divi decides who sees a module with conditions when it builds the page, so the plugin checks each page's conditions before caching it:
+Yes, whether this plugin or your host does the caching. Divi decides who sees a module with conditions when it builds the page, so the plugin checks each page's conditions before caching it:
 
 * **Date and time:** the page is kept until the next moment the condition could change (the date and time you set, midnight, or the "from" and "until" times), then rebuilt. A rule such as "show after 9am on Friday" is cached until exactly 9am on Friday, then cached normally from then on.
 * **Cookie, page or post visit, cart contents:** Divi decides these from a cookie. Visitors without that cookie, which is most of them, get the cached page. Visitors with it get the live page, and their version is never saved.
@@ -82,6 +82,8 @@ Yes. Divi decides who sees a module with conditions when it builds the page, so 
 * **Logged-in status, user role, URL parameter, product purchased and the rest:** cached as normal.
 
 Pages Divi tracks visits on, for a "has visited" condition elsewhere on the site, aren't cached either, so that Divi can record the visit. Conditions set in a Divi preset are included. Developers can change how any condition is treated with the `csfd_condition_cache_level` filter.
+
+When your host (SiteGround, for example), Cloudflare or another caching plugin does the caching instead, that cache gives every visitor the same copy and knows nothing about Divi's rules. So pages with any of the date, cookie, visit, cart, views, browser or operating system conditions above are sent with a "don't keep this page" instruction, the same one Divi uses when it rebuilds its CSS. Those pages load live; every other page is cached as normal.
 
 = How do I know caching is working? =
 
@@ -93,7 +95,7 @@ Leave Divi's dynamic CSS, dynamic modules, dynamic icons, dynamic JavaScript and
 
 = My host already caches pages. Is this plugin still useful? =
 
-Yes. The plugin spots the host's cache, steps its own page cache aside and says so on the settings page. Everything else still applies to the pages the host saves. Remember to clear the host's cache from your hosting control panel after changing pages or settings, otherwise visitors keep getting the old saved copy.
+Yes. The plugin spots the host's cache, steps its own page cache aside and says so on the settings page. Everything else still applies to the pages the host saves. Pages whose Divi Conditions the host's cache can't follow, such as cookie or date rules, are sent with a "don't keep this page" instruction, so visitors always see the right version. Remember to clear the host's cache from your hosting control panel after changing pages or settings, otherwise visitors keep getting the old saved copy.
 
 = Which scripts should I delay? =
 
@@ -149,6 +151,9 @@ The scripts listed in the settings page's "Delay until the visitor interacts" bo
 4. Database clean-up and recommended Divi settings.
 
 == Changelog ==
+
+= 1.7.1 =
+* Fixed: when the host (SiteGround, for example), Cloudflare or another caching plugin caches pages, pages with Divi date, cookie, visit, cart, views, browser or operating system conditions are no longer kept by that cache, so visitors always see the right version. The plugin sends the same "don't keep this page" instruction Divi uses when it rebuilds its CSS.
 
 = 1.7.0 =
 * Improved: pages with Divi date and time conditions are refreshed at the exact moment a condition changes, instead of every 15 minutes. One-off rules that have passed cache normally.
