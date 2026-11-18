@@ -4,7 +4,7 @@ Tags: cache, performance, page speed, divi, webp
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.7.1
+Stable tag: 1.7.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -97,6 +97,12 @@ Leave Divi's dynamic CSS, dynamic modules, dynamic icons, dynamic JavaScript and
 
 Yes. The plugin spots the host's cache, steps its own page cache aside and says so on the settings page. Everything else still applies to the pages the host saves. Pages whose Divi Conditions the host's cache can't follow, such as cookie or date rules, are sent with a "don't keep this page" instruction, so visitors always see the right version. Remember to clear the host's cache from your hosting control panel after changing pages or settings, otherwise visitors keep getting the old saved copy.
 
+= Does it work with LiteSpeed Cache? =
+
+Yes. On a LiteSpeed server, LiteSpeed Cache is the better page cache, so this plugin spots it and steps its own page cache aside. Everything else keeps working, and pages whose Divi Conditions LiteSpeed Cache can't follow are kept out of its cache.
+
+Some LiteSpeed Cache settings do the same job as this plugin's, or can trouble Divi. When LiteSpeed Cache is active, the settings page lists the ones switched on, with the change to make for each: deferring JavaScript in both plugins, delaying all JavaScript, combining CSS or JavaScript, unused-CSS and asynchronous CSS, Google Fonts and WebP.
+
 = Which scripts should I delay? =
 
 Third-party widgets that don't need to appear the instant the page opens: review badges, chat bubbles, social feeds and booking widgets. Avoid delaying anything the page needs to look right, such as sliders and menus. Delayed scripts don't run for visitors who leave without touching the page, so delaying analytics means those visits aren't counted.
@@ -151,6 +157,9 @@ The scripts listed in the settings page's "Delay until the visitor interacts" bo
 4. Database clean-up and recommended Divi settings.
 
 == Changelog ==
+
+= 1.7.2 =
+* New: when LiteSpeed Cache is active, the settings page lists its settings that overlap with this plugin or can trouble Divi, with the change to make for each.
 
 = 1.7.1 =
 * Fixed: when the host (SiteGround, for example), Cloudflare or another caching plugin caches pages, pages with Divi date, cookie, visit, cart, views, browser or operating system conditions are no longer kept by that cache, so visitors always see the right version. The plugin sends the same "don't keep this page" instruction Divi uses when it rebuilds its CSS.

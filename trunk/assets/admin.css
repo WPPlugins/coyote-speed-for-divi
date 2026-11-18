@@ -1,0 +1,26 @@
+/* Coyote Speed for Divi: settings page */
+.csfd .csfd-box {
+	background: #fff;
+	border: 1px solid #dcdcde;
+	border-radius: 6px;
+	padding: 16px 20px;
+	margin: 16px 0;
+	max-width: 900px;
+}
+.csfd .csfd-box h2 { margin-top: 0; }
+.csfd .csfd-status td { padding: 4px 16px 4px 0; }
+.csfd .ok { color: #008a20; font-weight: 600; }
+.csfd .bad { color: #b32d2e; font-weight: 600; }
+.csfd .csfd-toggle { display: block; margin-top: 10px; }
+.csfd .description { margin: 2px 0 6px 24px; }
+.csfd textarea + .description,
+.csfd .description.csfd-flush { margin-left: 0; }
+.csfd .csfd-inline-notice { margin: 8px 0 12px; }
+.csfd .csfd-list { list-style: disc; margin-left: 20px; }
+.csfd .csfd-radio { display: block; margin: 4px 0; }
+.csfd .csfd-subhead { margin-top: 16px; }
+.csfd .csfd-caution { font-weight: normal; color: #b32d2e; }
+.csfd .csfd-db-table { max-width: 600px; }
+.csfd .csfd-db-table td + td { text-align: right; }
+.csfd > .csfd-inline-notice { max-width: 942px; box-sizing: border-box; }
+.csfd .csfd-pro-hint { margin-top: 10px; padding-top: 8px; border-top: 1px solid #f0e2b6; color: #50575e; }

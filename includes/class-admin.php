@@ -534,6 +534,7 @@ class CSFD_Admin {
 	 * Warnings about other plugins' settings known to break Divi 5 layouts.
 	 */
 	private static function render_compatibility() {
+		self::render_litespeed_overlaps();
 		$divi = csfd_divi_version();
 		if ( '' === $divi || version_compare( $divi, '5.0', '<' ) || ! CSFD_Environment::sg_combined_css() ) {
 			return;
@@ -544,6 +545,57 @@ class CSFD_Admin {
 			<p><?php esc_html_e( 'Turn it off under Speed Optimizer, then Frontend, then CSS, and purge SiteGround\'s cache. "Minify CSS Files" can stay on. Divi already loads only the CSS each page needs, so nothing is lost. Then click "Check hosting again" above to clear this message.', 'coyote-speed-for-divi' ); ?></p>
 		</div>
 		<?php
+	}
+
+	/**
+	 * Where LiteSpeed Cache's settings overlap with this plugin's, or can trouble
+	 * Divi, with the one change to make for each.
+	 */
+	private static function render_litespeed_overlaps() {
+		$found = CSFD_Environment::litespeed_overlaps();
+		if ( ! $found ) {
+			return;
+		}
+		$advice = array(
+			'delay_all'  => __( 'LiteSpeed Cache\'s "Load JS Deferred" is set to Delayed, which holds back all JavaScript until the visitor scrolls, taps or clicks. Divi menus, sliders and animations can stay frozen until then. Set it to Deferred (or Off, if "Defer JavaScript" is on here), and list only heavy widgets such as chat and reviews under "Delay until the visitor interacts" here. In LiteSpeed Cache: Page Optimization, then JS Settings.', 'coyote-speed-for-divi' ),
+			'defer'      => __( 'Both plugins defer JavaScript. Switch off one: "Defer JavaScript" here, or "Load JS Deferred" in LiteSpeed Cache (Page Optimization, then JS Settings). This plugin\'s version leaves jQuery alone so Divi keeps working.', 'coyote-speed-for-divi' ),
+			'js_combine' => __( 'LiteSpeed Cache\'s "JS Combine" is on. Combining Divi\'s scripts can stop parts of the page working. Switch it off under Page Optimization, then JS Settings. "JS Minify" can stay on.', 'coyote-speed-for-divi' ),
+			/* translators: %s: LiteSpeed Cache setting names, e.g. "CSS Combine, Generate UCSS". */
+			'css'        => __( 'LiteSpeed Cache has %s switched on. Divi already loads only the CSS each page needs and makes its own critical CSS, so LiteSpeed Cache\'s versions add nothing and can break layouts for logged-out visitors. Switch them off under Page Optimization, then CSS Settings. "CSS Minify" can stay on.', 'coyote-speed-for-divi' ),
+			/* translators: %s: LiteSpeed Cache setting names, e.g. "Remove Google Fonts". */
+			'fonts'      => __( 'LiteSpeed Cache has %s switched on, and "Host Google Fonts on this server" is on here. Switch off LiteSpeed Cache\'s setting (Page Optimization, then HTML Settings). Fonts served from your own server load faster and send nothing to Google.', 'coyote-speed-for-divi' ),
+			'webp'       => __( 'Both plugins serve WebP images. Use one: "Create and serve WebP images" here, or "Next-Gen Image Format" in LiteSpeed Cache (Image Optimization, then Image Optimization Settings).', 'coyote-speed-for-divi' ),
+		);
+		?>
+		<div class="notice notice-warning inline csfd-inline-notice">
+			<p><strong><?php esc_html_e( 'LiteSpeed Cache is active.', 'coyote-speed-for-divi' ); ?></strong> <?php esc_html_e( 'It caches the pages here, which is right on a LiteSpeed server. A few of its other settings overlap with this plugin or can trouble Divi:', 'coyote-speed-for-divi' ); ?></p>
+			<ul class="csfd-list">
+				<?php foreach ( $found as $key => $names ) : ?>
+					<?php if ( isset( $advice[ $key ] ) ) : ?>
+						<li><?php echo esc_html( sprintf( $advice[ $key ], self::quoted_list( $names ) ) ); ?></li>
+					<?php endif; ?>
+				<?php endforeach; ?>
+			</ul>
+			<p><?php esc_html_e( 'After changing LiteSpeed Cache\'s settings, purge its cache and check the site in a private window. This message updates by itself.', 'coyote-speed-for-divi' ); ?></p>
+		</div>
+		<?php
+	}
+
+	/**
+	 * "A", "A" and "B", or "A", "B" and "C".
+	 *
+	 * @param string[] $names Setting names.
+	 */
+	private static function quoted_list( $names ) {
+		$names = array_map(
+			function ( $name ) {
+				return '"' . $name . '"';
+			},
+			array_values( $names )
+		);
+		$last  = array_pop( $names );
+		/* translators: 1: list of setting names, 2: the last setting name. */
+		return $names ? sprintf( __( '%1$s and %2$s', 'coyote-speed-for-divi' ), implode( ', ', $names ), $last ) : $last;
 	}
 
 	private static function render_page_cache() {

@@ -304,6 +304,63 @@ class CSFD_Environment {
 	}
 
 	/**
+	 * LiteSpeed Cache settings that do the same job as one of ours, or that can
+	 * trouble Divi, as key => the LiteSpeed Cache setting names involved. Empty
+	 * when LiteSpeed Cache isn't active. Its settings are read straight from its
+	 * own options (litespeed.conf.<name>), so this costs a few option reads.
+	 *
+	 * Keys: delay_all, defer, js_combine, css, fonts, webp.
+	 */
+	public static function litespeed_overlaps() {
+		if ( ! defined( 'LSCWP_V' ) ) {
+			return array();
+		}
+		$lsc   = function ( $name ) {
+			return get_option( 'litespeed.conf.' . $name, false );
+		};
+		$found = array();
+
+		// "Load JS Deferred": 1 = Deferred, 2 = Delayed (all JavaScript waits for the visitor).
+		$defer = (int) $lsc( 'optm-js_defer' );
+		if ( 2 === $defer ) {
+			$found['delay_all'] = array( 'Load JS Deferred' );
+		} elseif ( 1 === $defer && csfd_on( 'defer_js' ) ) {
+			$found['defer'] = array( 'Load JS Deferred' );
+		}
+		if ( $lsc( 'optm-js_comb' ) ) {
+			$found['js_combine'] = array( 'JS Combine' );
+		}
+
+		// Divi already loads only the CSS each page needs and makes its own critical CSS.
+		$css = array_filter(
+			array(
+				'CSS Combine'             => $lsc( 'optm-css_comb' ),
+				'Generate UCSS'           => $lsc( 'optm-ucss' ),
+				'Load CSS Asynchronously' => $lsc( 'optm-css_async' ),
+			)
+		);
+		if ( $css ) {
+			$found['css'] = array_keys( $css );
+		}
+
+		if ( csfd_on( 'local_fonts' ) ) {
+			$fonts = array_filter(
+				array(
+					'Remove Google Fonts'              => $lsc( 'optm-ggfonts_rm' ),
+					'Load Google Fonts Asynchronously' => $lsc( 'optm-ggfonts_async' ),
+				)
+			);
+			if ( $fonts ) {
+				$found['fonts'] = array_keys( $fonts );
+			}
+		}
+		if ( csfd_on( 'webp' ) && $lsc( 'img_optm-webp' ) ) {
+			$found['webp'] = array( 'Next-Gen Image Format' );
+		}
+		return $found;
+	}
+
+	/**
 	 * A host cache header that was present but never served a stored page, or ''.
 	 */
 	public static function host_cache_idle() {
