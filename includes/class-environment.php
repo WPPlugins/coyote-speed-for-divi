@@ -304,6 +304,162 @@ class CSFD_Environment {
 	}
 
 	/**
+	 * Finds a brace that doesn't pair up in CSS, such as Divi's custom CSS. A
+	 * missing } makes browsers read every later rule as part of the open one, so
+	 * styles quietly stop working. Comments and quoted text are skipped; nested
+	 * rules are fine as long as every { has its }.
+	 *
+	 * @param string $css The CSS.
+	 * @return array|null ['kind' => 'unclosed'|'extra', 'line' => line number], or null if it pairs up.
+	 */
+	public static function css_brace_problem( $css ) {
+		$css   = (string) $css;
+		$open  = array(); // Line of each { still waiting for its }.
+		$line  = 1;
+		$len   = strlen( $css );
+		for ( $i = 0; $i < $len; $i++ ) {
+			$c = $css[ $i ];
+			if ( "\n" === $c ) {
+				$line++;
+			} elseif ( '/' === $c && isset( $css[ $i + 1 ] ) && '*' === $css[ $i + 1 ] ) {
+				$end   = strpos( $css, '*/', $i + 2 );
+				$end   = false === $end ? $len : $end + 1;
+				$line += substr_count( $css, "\n", $i, $end - $i );
+				$i     = $end;
+			} elseif ( '"' === $c || "'" === $c ) {
+				for ( $i++; $i < $len && $css[ $i ] !== $c && "\n" !== $css[ $i ]; $i++ ) {
+					if ( '\\' === $css[ $i ] ) {
+						$i++;
+					}
+				}
+				if ( $i < $len && "\n" === $css[ $i ] ) {
+					$line++; // An unclosed quote ends at the line's end, as in browsers.
+				}
+			} elseif ( '{' === $c ) {
+				$open[] = $line;
+			} elseif ( '}' === $c ) {
+				if ( ! $open ) {
+					return array( 'kind' => 'extra', 'line' => $line );
+				}
+				array_pop( $open );
+			}
+		}
+		// The first { left open is the one missing its }: later rules nest inside it.
+		return $open ? array( 'kind' => 'unclosed', 'line' => $open[0] ) : null;
+	}
+
+	/**
+	 * A brace problem in the site-wide custom CSS (Divi's Theme Options custom
+	 * CSS is the same as Appearance > Customize > Additional CSS), or null.
+	 */
+	public static function custom_css_problem() {
+		return function_exists( 'wp_get_custom_css' ) ? self::css_brace_problem( wp_get_custom_css() ) : null;
+	}
+
+	/**
+	 * Settings elsewhere that do the same job as one of ours, or that can trouble
+	 * Divi, as source => (key => the setting names involved). Sources: divi,
+	 * litespeed, wprocket, autoptimize. Only sources with something to say appear.
+	 */
+	public static function overlaps() {
+		return array_filter(
+			array(
+				'divi'        => self::divi_overlaps(),
+				'litespeed'   => self::litespeed_overlaps(),
+				'wprocket'    => self::wprocket_overlaps(),
+				'autoptimize' => self::autoptimize_overlaps(),
+			)
+		);
+	}
+
+	/**
+	 * Divi's own performance options that overlap with ours. Keys: defer, fonts.
+	 * Read the way Divi reads them (et_get_option, named after the theme).
+	 */
+	public static function divi_overlaps() {
+		if ( ! function_exists( 'et_get_option' ) ) {
+			return array();
+		}
+		global $shortname;
+		$theme = is_string( $shortname ) && '' !== $shortname ? $shortname : 'divi';
+		$found = array();
+		if ( csfd_on( 'defer_js' ) && 'on' === et_get_option( $theme . '_enable_jquery_body_super' ) ) {
+			$found['defer'] = array( 'Defer Additional Third Party Scripts' );
+		}
+		if ( csfd_on( 'local_fonts' ) && 'on' === et_get_option( $theme . '_google_fonts_inline' ) ) {
+			$found['fonts'] = array( 'Improve Google Fonts Loading' );
+		}
+		return $found;
+	}
+
+	/**
+	 * WP Rocket settings that overlap with ours, read from its own option
+	 * (wp_rocket_settings). Keys: defer, delay, js_combine, fonts. Its unused-CSS
+	 * removal isn't flagged: WP Rocket switches Divi's Dynamic CSS off itself.
+	 */
+	public static function wprocket_overlaps() {
+		if ( ! defined( 'WP_ROCKET_VERSION' ) ) {
+			return array();
+		}
+		$rocket = get_option( 'wp_rocket_settings', array() );
+		$on     = function ( $name ) use ( $rocket ) {
+			return is_array( $rocket ) && ! empty( $rocket[ $name ] );
+		};
+		$found  = array();
+		if ( csfd_on( 'defer_js' ) && $on( 'defer_all_js' ) ) {
+			$found['defer'] = array( 'Load JavaScript deferred' );
+		}
+		if ( csfd_lines( 'delay_js' ) && $on( 'delay_js' ) ) {
+			$found['delay'] = array( 'Delay JavaScript execution' );
+		}
+		if ( $on( 'minify_js' ) && $on( 'minify_concatenate_js' ) ) {
+			$found['js_combine'] = array( 'Combine JavaScript files' );
+		}
+		if ( csfd_on( 'local_fonts' ) && $on( 'host_fonts_locally' ) ) {
+			$found['fonts'] = array( 'Self-host Google Fonts' );
+		}
+		return $found;
+	}
+
+	/**
+	 * Autoptimize settings that overlap with ours or can trouble Divi, read from
+	 * its own options. Keys: defer, js_combine, css, fonts.
+	 */
+	public static function autoptimize_overlaps() {
+		if ( ! defined( 'AUTOPTIMIZE_PLUGIN_VERSION' ) ) {
+			return array();
+		}
+		$on    = function ( $name ) {
+			return (bool) get_option( $name, false );
+		};
+		$found = array();
+		if ( $on( 'autoptimize_js' ) ) {
+			if ( $on( 'autoptimize_js_aggregate' ) ) {
+				$found['js_combine'] = array( 'Aggregate JS-files?' );
+			} elseif ( csfd_on( 'defer_js' ) && $on( 'autoptimize_js_defer_not_aggregate' ) ) {
+				$found['defer'] = array( 'Do not aggregate but defer?' );
+			}
+		}
+		if ( $on( 'autoptimize_css' ) ) {
+			$css = array_filter(
+				array(
+					'Aggregate CSS-files?'          => $on( 'autoptimize_css_aggregate' ),
+					'Eliminate render-blocking CSS?' => $on( 'autoptimize_css_defer' ),
+				)
+			);
+			if ( $css ) {
+				$found['css'] = array_keys( $css );
+			}
+		}
+		$extra = get_option( 'autoptimize_extra_settings', array() );
+		$fonts = is_array( $extra ) && isset( $extra['autoptimize_extra_radio_field_4'] ) ? (string) $extra['autoptimize_extra_radio_field_4'] : '1';
+		if ( csfd_on( 'local_fonts' ) && in_array( $fonts, array( '2', '3', '4', '5' ), true ) ) {
+			$found['fonts'] = array( 'Google Fonts' );
+		}
+		return $found;
+	}
+
+	/**
 	 * LiteSpeed Cache settings that do the same job as one of ours, or that can
 	 * trouble Divi, as key => the LiteSpeed Cache setting names involved. Empty
 	 * when LiteSpeed Cache isn't active. Its settings are read straight from its

@@ -4,7 +4,7 @@ Tags: cache, performance, page speed, divi, webp
 Requires at least: 6.4
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.7.2
+Stable tag: 1.8.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -91,17 +91,19 @@ Open a page in a private browser window and view the page source. A cached page 
 
 = Which Divi settings should I use? =
 
-Leave Divi's dynamic CSS, dynamic modules, dynamic icons, dynamic JavaScript and critical CSS on. If you switch on Defer JavaScript in this plugin, switch off Divi's "Defer Additional Third Party Scripts". If you switch on local Google Fonts, switch off Divi's "Improve Google Fonts Loading" if your version has it.
+Leave Divi's dynamic CSS, dynamic modules, dynamic icons, dynamic JavaScript and critical CSS on. If you switch on Defer JavaScript in this plugin, switch off Divi's "Defer Additional Third Party Scripts". If you switch on local Google Fonts, switch off Divi's "Improve Google Fonts Loading" if your version has it. The settings page tells you if either clash is switched on.
+
+It also warns, on the Dashboard and in Divi's Theme Options, when your custom CSS has a { without its }. One missing brace makes browsers ignore the styles after it, which is a common reason a Divi header or menu suddenly breaks.
 
 = My host already caches pages. Is this plugin still useful? =
 
 Yes. The plugin spots the host's cache, steps its own page cache aside and says so on the settings page. Everything else still applies to the pages the host saves. Pages whose Divi Conditions the host's cache can't follow, such as cookie or date rules, are sent with a "don't keep this page" instruction, so visitors always see the right version. Remember to clear the host's cache from your hosting control panel after changing pages or settings, otherwise visitors keep getting the old saved copy.
 
-= Does it work with LiteSpeed Cache? =
+= Does it work with LiteSpeed Cache, WP Rocket or Autoptimize? =
 
 Yes. On a LiteSpeed server, LiteSpeed Cache is the better page cache, so this plugin spots it and steps its own page cache aside. Everything else keeps working, and pages whose Divi Conditions LiteSpeed Cache can't follow are kept out of its cache.
 
-Some LiteSpeed Cache settings do the same job as this plugin's, or can trouble Divi. When LiteSpeed Cache is active, the settings page lists the ones switched on, with the change to make for each: deferring JavaScript in both plugins, delaying all JavaScript, combining CSS or JavaScript, unused-CSS and asynchronous CSS, Google Fonts and WebP.
+Some settings in these plugins do the same job as this plugin's, or can trouble Divi. When one of them is active, the settings page lists the ones switched on, with the change to make for each: deferring or delaying JavaScript in both plugins, combining CSS or JavaScript, unused-CSS and asynchronous CSS, Google Fonts and WebP. WP Rocket caches pages too, so this plugin's page cache steps aside for it in the same way. Autoptimize doesn't cache pages, so this plugin keeps caching them, with Autoptimize's changes included.
 
 = Which scripts should I delay? =
 
@@ -131,7 +133,7 @@ Yes, with plugins that use the normal WordPress login, such as MemberPress, Paid
 
 = A page looks different to visitors than in the Visual Builder =
 
-Click Divi's Clear CSS Cache button (Divi > Theme Options), then Purge page cache in the Coyote Speed for Divi menu on the admin bar.
+Click "Purge page cache and Divi's CSS" in the Coyote Speed for Divi menu on the admin bar. It does the same as Divi's own Clear CSS Cache button and clears the page cache in one go. Divi rebuilds each page's CSS on its next visit.
 
 = What happens when I deactivate it? =
 
@@ -157,6 +159,12 @@ The scripts listed in the settings page's "Delay until the visitor interacts" bo
 4. Database clean-up and recommended Divi settings.
 
 == Changelog ==
+
+= 1.8.0 =
+* New: "Purge page cache and Divi's CSS" in the admin bar menu and on the settings page. It does what Divi's Clear CSS Cache button does and purges the page cache, in one click.
+* New: the settings page points out Divi, WP Rocket and Autoptimize settings that clash with this plugin's, with the change to make for each, as it already did for LiteSpeed Cache.
+* New: a warning on the Dashboard, Divi's Theme Options and the settings page when your custom CSS has a { without its } (or a } without its {), with the line number.
+* Improved: the admin bar menu now also appears when the host caches pages, for clearing Divi's CSS and, with Pro, the host's cache.
 
 = 1.7.2 =
 * New: when LiteSpeed Cache is active, the settings page lists its settings that overlap with this plugin or can trouble Divi, with the change to make for each.

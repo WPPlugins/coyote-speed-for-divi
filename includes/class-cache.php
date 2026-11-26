@@ -580,6 +580,34 @@ class CSFD_Cache {
 		do_action( 'csfd_purged_all' );
 	}
 
+	/**
+	 * Whether Divi's own CSS files (in wp-content/et-cache) can be cleared from here.
+	 */
+	public static function divi_css_clearable() {
+		return class_exists( 'ET_Core_PageResource' ) && method_exists( 'ET_Core_PageResource', 'remove_static_resources' );
+	}
+
+	/**
+	 * Clears Divi's CSS files, the same as Divi's own Clear CSS Cache button.
+	 * Divi rebuilds each page's CSS on its next visit.
+	 */
+	public static function clear_divi_css() {
+		if ( ! self::divi_css_clearable() ) {
+			return false;
+		}
+		// The same call as Divi's button: every post, every owner, and the files deleted, not just marked stale.
+		ET_Core_PageResource::remove_static_resources( 'all', 'all', false, 'all', false, true );
+		return true;
+	}
+
+	/**
+	 * Whether purging does anything here: this plugin's cache is on, or Pro
+	 * (or another add-on) clears a host or Cloudflare cache when it's purged.
+	 */
+	public static function purge_useful() {
+		return CSFD_Environment::page_cache_active() || has_action( 'csfd_purged_all' );
+	}
+
 	public static function purge_url( $url ) {
 		$host = strtolower( (string) wp_parse_url( $url, PHP_URL_HOST ) );
 		if ( $host !== self::site_host() ) {
@@ -640,6 +668,7 @@ class CSFD_Cache {
 			'plugin'      => __( 'a plugin was activated or deactivated', 'coyote-speed-for-divi' ),
 			'settings'    => __( 'these settings were saved', 'coyote-speed-for-divi' ),
 			'manual'      => __( 'someone clicked Purge', 'coyote-speed-for-divi' ),
+			'manual_divi' => __( 'someone clicked Purge page cache and Divi\'s CSS', 'coyote-speed-for-divi' ),
 			'fonts'       => __( 'local fonts were re-downloaded', 'coyote-speed-for-divi' ),
 			'environment' => __( 'the server or active plugins changed', 'coyote-speed-for-divi' ),
 			'stock'       => __( 'a product\'s stock changed', 'coyote-speed-for-divi' ),
@@ -858,7 +887,9 @@ class CSFD_Cache {
 	}
 
 	public static function admin_bar( $bar ) {
-		if ( ! CSFD_Environment::page_cache_active() || ! current_user_can( 'edit_others_posts' ) ) {
+		$pages = self::purge_useful();
+		$divi  = self::divi_css_clearable();
+		if ( ! ( $pages || $divi ) || ! current_user_can( 'edit_others_posts' ) ) {
 			return;
 		}
 		$purge = admin_url( 'admin-post.php?action=csfd_purge' );
@@ -868,15 +899,27 @@ class CSFD_Cache {
 				'title' => esc_html__( 'Coyote Speed for Divi', 'coyote-speed-for-divi' ),
 			)
 		);
-		$bar->add_node(
-			array(
-				'parent' => 'csfd',
-				'id'     => 'csfd-purge-all',
-				'title'  => esc_html__( 'Purge page cache', 'coyote-speed-for-divi' ),
-				'href'   => wp_nonce_url( add_query_arg( 'scope', 'all', $purge ), 'csfd_purge' ),
-			)
-		);
-		if ( ! is_admin() && isset( $_SERVER['REQUEST_URI'] ) ) {
+		if ( $pages ) {
+			$bar->add_node(
+				array(
+					'parent' => 'csfd',
+					'id'     => 'csfd-purge-all',
+					'title'  => esc_html__( 'Purge page cache', 'coyote-speed-for-divi' ),
+					'href'   => wp_nonce_url( add_query_arg( 'scope', 'all', $purge ), 'csfd_purge' ),
+				)
+			);
+		}
+		if ( $divi ) {
+			$bar->add_node(
+				array(
+					'parent' => 'csfd',
+					'id'     => 'csfd-purge-divi',
+					'title'  => $pages ? esc_html__( 'Purge page cache and Divi\'s CSS', 'coyote-speed-for-divi' ) : esc_html__( 'Clear Divi\'s CSS', 'coyote-speed-for-divi' ),
+					'href'   => wp_nonce_url( add_query_arg( 'scope', 'divi', $purge ), 'csfd_purge' ),
+				)
+			);
+		}
+		if ( $pages && ! is_admin() && isset( $_SERVER['REQUEST_URI'] ) ) {
 			$current = ( is_ssl() ? 'https://' : 'http://' ) . self::site_host() . esc_url_raw( wp_unslash( $_SERVER['REQUEST_URI'] ) );
 			$bar->add_node(
 				array(

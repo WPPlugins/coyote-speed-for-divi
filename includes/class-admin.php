@@ -26,6 +26,7 @@ class CSFD_Admin {
 		add_action( 'admin_init', array( __CLASS__, 'register' ) );
 		add_action( 'admin_enqueue_scripts', array( __CLASS__, 'assets' ) );
 		add_action( 'admin_notices', array( __CLASS__, 'notices' ) );
+		add_action( 'admin_notices', array( __CLASS__, 'custom_css_notice' ) );
 		add_action( 'update_option_' . CSFD_OPTION, array( __CLASS__, 'after_save' ) );
 		add_action( 'add_option_' . CSFD_OPTION, array( __CLASS__, 'after_save' ) );
 		add_action( 'admin_post_csfd_purge', array( __CLASS__, 'handle_purge' ) );
@@ -137,6 +138,11 @@ class CSFD_Admin {
 		$scope = isset( $_GET['scope'] ) ? sanitize_key( wp_unslash( $_GET['scope'] ) ) : 'all';
 		if ( 'url' === $scope && ! empty( $_GET['url'] ) ) {
 			CSFD_Cache::purge_url( esc_url_raw( wp_unslash( $_GET['url'] ) ) );
+		} elseif ( 'divi' === $scope ) {
+			// Divi's CSS first, so no page is cached again with the old CSS in between.
+			CSFD_Cache::clear_divi_css();
+			CSFD_Cache::purge_all( 'manual_divi' );
+			self::back( 'purged_divi' );
 		} else {
 			CSFD_Cache::purge_all( 'manual' );
 		}
@@ -189,9 +195,37 @@ class CSFD_Admin {
 	 * Notices
 	 * ------------------------------------------------------------------ */
 
+	/**
+	 * Warns about a brace that doesn't pair up in the site-wide custom CSS, on
+	 * the screens where people work on it or look for problems: Divi's Theme
+	 * Options, the Dashboard and this plugin's settings page.
+	 */
+	public static function custom_css_notice() {
+		$screen = get_current_screen();
+		if ( ! $screen || ! current_user_can( 'edit_theme_options' ) || ! in_array( $screen->id, array( 'settings_page_' . self::PAGE, 'toplevel_page_et_divi_options', 'dashboard' ), true ) ) {
+			return;
+		}
+		$problem = CSFD_Environment::custom_css_problem();
+		if ( ! $problem ) {
+			return;
+		}
+		$text = 'extra' === $problem['kind']
+			/* translators: %d: line number in the custom CSS. */
+			? __( 'Line %d of your custom CSS has a } with no { before it. Browsers skip it, but it usually means the rule above it has lost its opening {.', 'coyote-speed-for-divi' )
+			/* translators: %d: line number in the custom CSS. */
+			: __( 'Line %d of your custom CSS opens a { that is never closed with }. Browsers then read every later rule as part of it, so styles after it can stop working for visitors.', 'coyote-speed-for-divi' );
+		printf(
+			'<div class="notice notice-warning"><p><strong>%s</strong> %s %s</p></div>',
+			esc_html__( 'Coyote Speed for Divi:', 'coyote-speed-for-divi' ),
+			esc_html( sprintf( $text, (int) $problem['line'] ) ),
+			esc_html__( 'Find it in Divi > Theme Options > General > Custom CSS, or Appearance > Customize > Additional CSS.', 'coyote-speed-for-divi' )
+		);
+	}
+
 	public static function notices() {
 		$messages = array(
 			'purged'        => array( 'success', __( 'Page cache purged.', 'coyote-speed-for-divi' ) ),
+			'purged_divi'   => array( 'success', __( 'Page cache purged and Divi\'s CSS cleared. Divi rebuilds each page\'s CSS on its next visit.', 'coyote-speed-for-divi' ) ),
 			'db_cleaned'    => array( 'success', __( 'Database tidied.', 'coyote-speed-for-divi' ) ),
 			'fonts_cleared' => array( 'success', __( 'Local fonts cleared. They will be downloaded again on the next page view.', 'coyote-speed-for-divi' ) ),
 			'htaccess_ok'   => array( 'success', __( '.htaccess rules updated.', 'coyote-speed-for-divi' ) ),
@@ -310,11 +344,11 @@ class CSFD_Admin {
 		);
 	}
 
-	private static function action_button( $action, $label, $class = 'button' ) {
+	private static function action_button( $action, $label, $class = 'button', $scope = 'all' ) {
 		printf(
 			'<a class="%s" href="%s">%s</a> ',
 			esc_attr( $class ),
-			esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=' . $action . ( 'csfd_purge' === $action ? '&scope=all' : '' ) ), $action ) ),
+			esc_url( wp_nonce_url( admin_url( 'admin-post.php?action=' . $action . ( 'csfd_purge' === $action ? '&scope=' . $scope : '' ) ), $action ) ),
 			esc_html( $label )
 		);
 	}
@@ -488,6 +522,9 @@ class CSFD_Admin {
 			<p>
 				<?php
 				self::action_button( 'csfd_purge', __( 'Purge page cache', 'coyote-speed-for-divi' ), 'button button-primary' );
+				if ( CSFD_Cache::divi_css_clearable() ) {
+					self::action_button( 'csfd_purge', __( 'Purge page cache and Divi\'s CSS', 'coyote-speed-for-divi' ), 'button', 'divi' );
+				}
 				if ( $htaccess && ! $current ) {
 					self::action_button( 'csfd_htaccess', __( 'Rewrite .htaccess rules', 'coyote-speed-for-divi' ) );
 				}
@@ -534,7 +571,7 @@ class CSFD_Admin {
 	 * Warnings about other plugins' settings known to break Divi 5 layouts.
 	 */
 	private static function render_compatibility() {
-		self::render_litespeed_overlaps();
+		self::render_overlaps();
 		$divi = csfd_divi_version();
 		if ( '' === $divi || version_compare( $divi, '5.0', '<' ) || ! CSFD_Environment::sg_combined_css() ) {
 			return;
@@ -548,37 +585,101 @@ class CSFD_Admin {
 	}
 
 	/**
-	 * Where LiteSpeed Cache's settings overlap with this plugin's, or can trouble
-	 * Divi, with the one change to make for each.
+	 * Settings in Divi and other speed plugins that overlap with this plugin's,
+	 * or can trouble Divi: one box per source, one line per clash, each with the
+	 * change to make. Nothing shows when nothing clashes.
 	 */
-	private static function render_litespeed_overlaps() {
-		$found = CSFD_Environment::litespeed_overlaps();
-		if ( ! $found ) {
-			return;
+	private static function render_overlaps() {
+		foreach ( CSFD_Environment::overlaps() as $source => $found ) {
+			$box = self::overlap_text( $source );
+			?>
+			<div class="notice notice-warning inline csfd-inline-notice">
+				<p><strong><?php echo esc_html( $box['title'] ); ?></strong> <?php echo esc_html( $box['intro'] ); ?></p>
+				<ul class="csfd-list">
+					<?php foreach ( $found as $key => $names ) : ?>
+						<?php if ( isset( $box['advice'][ $key ] ) ) : ?>
+							<li><?php echo esc_html( sprintf( $box['advice'][ $key ], self::quoted_list( $names ) ) ); ?></li>
+						<?php endif; ?>
+					<?php endforeach; ?>
+				</ul>
+				<p><?php echo esc_html( $box['after'] ); ?></p>
+			</div>
+			<?php
 		}
-		$advice = array(
-			'delay_all'  => __( 'LiteSpeed Cache\'s "Load JS Deferred" is set to Delayed, which holds back all JavaScript until the visitor scrolls, taps or clicks. Divi menus, sliders and animations can stay frozen until then. Set it to Deferred (or Off, if "Defer JavaScript" is on here), and list only heavy widgets such as chat and reviews under "Delay until the visitor interacts" here. In LiteSpeed Cache: Page Optimization, then JS Settings.', 'coyote-speed-for-divi' ),
-			'defer'      => __( 'Both plugins defer JavaScript. Switch off one: "Defer JavaScript" here, or "Load JS Deferred" in LiteSpeed Cache (Page Optimization, then JS Settings). This plugin\'s version leaves jQuery alone so Divi keeps working.', 'coyote-speed-for-divi' ),
-			'js_combine' => __( 'LiteSpeed Cache\'s "JS Combine" is on. Combining Divi\'s scripts can stop parts of the page working. Switch it off under Page Optimization, then JS Settings. "JS Minify" can stay on.', 'coyote-speed-for-divi' ),
-			/* translators: %s: LiteSpeed Cache setting names, e.g. "CSS Combine, Generate UCSS". */
-			'css'        => __( 'LiteSpeed Cache has %s switched on. Divi already loads only the CSS each page needs and makes its own critical CSS, so LiteSpeed Cache\'s versions add nothing and can break layouts for logged-out visitors. Switch them off under Page Optimization, then CSS Settings. "CSS Minify" can stay on.', 'coyote-speed-for-divi' ),
-			/* translators: %s: LiteSpeed Cache setting names, e.g. "Remove Google Fonts". */
-			'fonts'      => __( 'LiteSpeed Cache has %s switched on, and "Host Google Fonts on this server" is on here. Switch off LiteSpeed Cache\'s setting (Page Optimization, then HTML Settings). Fonts served from your own server load faster and send nothing to Google.', 'coyote-speed-for-divi' ),
-			'webp'       => __( 'Both plugins serve WebP images. Use one: "Create and serve WebP images" here, or "Next-Gen Image Format" in LiteSpeed Cache (Image Optimization, then Image Optimization Settings).', 'coyote-speed-for-divi' ),
-		);
-		?>
-		<div class="notice notice-warning inline csfd-inline-notice">
-			<p><strong><?php esc_html_e( 'LiteSpeed Cache is active.', 'coyote-speed-for-divi' ); ?></strong> <?php esc_html_e( 'It caches the pages here, which is right on a LiteSpeed server. A few of its other settings overlap with this plugin or can trouble Divi:', 'coyote-speed-for-divi' ); ?></p>
-			<ul class="csfd-list">
-				<?php foreach ( $found as $key => $names ) : ?>
-					<?php if ( isset( $advice[ $key ] ) ) : ?>
-						<li><?php echo esc_html( sprintf( $advice[ $key ], self::quoted_list( $names ) ) ); ?></li>
-					<?php endif; ?>
-				<?php endforeach; ?>
-			</ul>
-			<p><?php esc_html_e( 'After changing LiteSpeed Cache\'s settings, purge its cache and check the site in a private window. This message updates by itself.', 'coyote-speed-for-divi' ); ?></p>
-		</div>
-		<?php
+	}
+
+	/**
+	 * The wording for one source's box: title, intro, advice per key (%s = the
+	 * setting names involved) and a closing line.
+	 *
+	 * @param string $source divi, litespeed, wprocket or autoptimize.
+	 */
+	private static function overlap_text( $source ) {
+		$css    = __( 'Divi already loads only the CSS each page needs and makes its own critical CSS, so these add nothing and can break layouts for logged-out visitors.', 'coyote-speed-for-divi' );
+		$after  = __( 'After changing its settings, purge its cache and check the site in a private window. This message updates by itself.', 'coyote-speed-for-divi' );
+		$combine = __( 'Combining Divi\'s scripts can stop parts of the page working.', 'coyote-speed-for-divi' );
+		switch ( $source ) {
+			case 'divi':
+				return array(
+					'title'  => __( 'Divi\'s own settings overlap with this plugin.', 'coyote-speed-for-divi' ),
+					'intro'  => __( 'You\'ll find them in Divi > Theme Options > General > Performance:', 'coyote-speed-for-divi' ),
+					'advice' => array(
+						/* translators: %s: Divi setting name. */
+						'defer' => __( 'Divi\'s %s is on, and so is "Defer JavaScript" here. Switch one off. This plugin\'s version leaves jQuery alone, so it\'s the safer of the two.', 'coyote-speed-for-divi' ),
+						/* translators: %s: Divi setting name. */
+						'fonts' => __( 'Divi\'s %s is on, and so is "Host Google Fonts on this server" here. Switch Divi\'s off: fonts served from your own server replace it and send nothing to Google.', 'coyote-speed-for-divi' ),
+					),
+					'after'  => __( 'After saving Divi\'s settings, purge the page cache and Divi\'s CSS. This message updates by itself.', 'coyote-speed-for-divi' ),
+				);
+			case 'wprocket':
+				return array(
+					'title'  => __( 'WP Rocket is active.', 'coyote-speed-for-divi' ),
+					'intro'  => __( 'It caches the pages here. A few of its other settings do the same job as this plugin\'s:', 'coyote-speed-for-divi' ),
+					'advice' => array(
+						/* translators: %s: WP Rocket setting name. */
+						'defer'      => __( 'Both plugins defer JavaScript. Switch off one: "Defer JavaScript" here, or %s in WP Rocket (File Optimization).', 'coyote-speed-for-divi' ),
+						/* translators: %s: WP Rocket setting name. */
+						'delay'      => __( 'WP Rocket\'s %s already holds back scripts until the visitor interacts, and so does your list under "Delay until the visitor interacts" here. Keep one: empty the list here, or switch WP Rocket\'s off (File Optimization).', 'coyote-speed-for-divi' ),
+						/* translators: %s: WP Rocket setting name. */
+						'js_combine' => __( 'WP Rocket has %s switched on.', 'coyote-speed-for-divi' ) . ' ' . $combine . ' ' . __( 'Switch it off under File Optimization.', 'coyote-speed-for-divi' ),
+						/* translators: %s: WP Rocket setting name. */
+						'fonts'      => __( 'Both plugins host Google Fonts on your server. Keep one: "Host Google Fonts on this server" here, or %s in WP Rocket (Media).', 'coyote-speed-for-divi' ),
+					),
+					'after'  => $after,
+				);
+			case 'autoptimize':
+				return array(
+					'title'  => __( 'Autoptimize is active.', 'coyote-speed-for-divi' ),
+					'intro'  => __( 'A few of its settings overlap with this plugin or can trouble Divi:', 'coyote-speed-for-divi' ),
+					'advice' => array(
+						/* translators: %s: Autoptimize setting name. */
+						'defer'      => __( 'Both plugins defer JavaScript. Switch off one: "Defer JavaScript" here, or %s in Autoptimize (Settings > Autoptimize, JS, CSS & HTML).', 'coyote-speed-for-divi' ),
+						/* translators: %s: Autoptimize setting name. */
+						'js_combine' => __( 'Autoptimize has %s switched on.', 'coyote-speed-for-divi' ) . ' ' . $combine . ' ' . __( 'Switch it off under Settings > Autoptimize, JS, CSS & HTML.', 'coyote-speed-for-divi' ),
+						/* translators: %s: Autoptimize setting names. */
+						'css'        => __( 'Autoptimize has %s switched on.', 'coyote-speed-for-divi' ) . ' ' . $css . ' ' . __( 'Switch them off under Settings > Autoptimize, JS, CSS & HTML.', 'coyote-speed-for-divi' ),
+						/* translators: %s: Autoptimize setting name. */
+						'fonts'      => __( 'Autoptimize\'s %s setting changes how Google Fonts load, and "Host Google Fonts on this server" is on here. Set Autoptimize\'s to "Leave as is" (Settings > Autoptimize, Extra).', 'coyote-speed-for-divi' ),
+					),
+					'after'  => $after,
+				);
+			default:
+				return array(
+					'title'  => __( 'LiteSpeed Cache is active.', 'coyote-speed-for-divi' ),
+					'intro'  => __( 'It caches the pages here, which is right on a LiteSpeed server. A few of its other settings overlap with this plugin or can trouble Divi:', 'coyote-speed-for-divi' ),
+					'advice' => array(
+						'delay_all'  => __( 'LiteSpeed Cache\'s "Load JS Deferred" is set to Delayed, which holds back all JavaScript until the visitor scrolls, taps or clicks. Divi menus, sliders and animations can stay frozen until then. Set it to Deferred (or Off, if "Defer JavaScript" is on here), and list only heavy widgets such as chat and reviews under "Delay until the visitor interacts" here. In LiteSpeed Cache: Page Optimization, then JS Settings.', 'coyote-speed-for-divi' ),
+						'defer'      => __( 'Both plugins defer JavaScript. Switch off one: "Defer JavaScript" here, or "Load JS Deferred" in LiteSpeed Cache (Page Optimization, then JS Settings). This plugin\'s version leaves jQuery alone so Divi keeps working.', 'coyote-speed-for-divi' ),
+						'js_combine' => __( 'LiteSpeed Cache\'s "JS Combine" is on.', 'coyote-speed-for-divi' ) . ' ' . $combine . ' ' . __( 'Switch it off under Page Optimization, then JS Settings. "JS Minify" can stay on.', 'coyote-speed-for-divi' ),
+						/* translators: %s: LiteSpeed Cache setting names, e.g. "CSS Combine" and "Generate UCSS". */
+						'css'        => __( 'LiteSpeed Cache has %s switched on.', 'coyote-speed-for-divi' ) . ' ' . $css . ' ' . __( 'Switch them off under Page Optimization, then CSS Settings. "CSS Minify" can stay on.', 'coyote-speed-for-divi' ),
+						/* translators: %s: LiteSpeed Cache setting names, e.g. "Remove Google Fonts". */
+						'fonts'      => __( 'LiteSpeed Cache has %s switched on, and "Host Google Fonts on this server" is on here. Switch off LiteSpeed Cache\'s setting (Page Optimization, then HTML Settings). Fonts served from your own server load faster and send nothing to Google.', 'coyote-speed-for-divi' ),
+						'webp'       => __( 'Both plugins serve WebP images. Use one: "Create and serve WebP images" here, or "Next-Gen Image Format" in LiteSpeed Cache (Image Optimization, then Image Optimization Settings).', 'coyote-speed-for-divi' ),
+					),
+					'after'  => __( 'After changing LiteSpeed Cache\'s settings, purge its cache and check the site in a private window. This message updates by itself.', 'coyote-speed-for-divi' ),
+				);
+		}
 	}
 
 	/**
